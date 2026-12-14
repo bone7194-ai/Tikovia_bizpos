@@ -7,9 +7,10 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import Dropdown from '../../components/ui/Dropdown';
 import DashboardDateDropdown from '../../components/ui/DashboardDateDropdown';
+import { DashboardSkeleton } from '../../components/ui/Skeleton';
 import { 
   orderAPI, returnAPI, productAPI, customerAPI, purchaseOrderAPI, 
-  reportAPI, loadInitialCache 
+  reportAPI, loadInitialCache, getSubdomain 
 } from '../../services/api';
 import { 
   getRangeByCreatedLabel, getWorkingHoursYMD, formatLocalYMD, 
@@ -41,12 +42,27 @@ export default function DashboardPage() {
   const [filterProd, setFilterProd] = useState('Tháng này');
   const [filterCust, setFilterCust] = useState('Tháng này');
 
-  // Live Data State
-  const [rawOrders, setRawOrders] = useState(() => loadInitialCache('orders:', []));
-  const [rawReturns, setRawReturns] = useState(() => loadInitialCache('returns:', []));
+  // Compact Dashboard snapshot cache (~2KB) so page reload shows exact full metrics in 0ms without partial-cache negative profit flash
+  const snapshotStorageKey = `TIKO_CACHE_dashboard_snapshot:${getSubdomain()}`;
+  const [cachedSnapshot, setCachedSnapshot] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(snapshotStorageKey) || localStorage.getItem(snapshotStorageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed?.data || null;
+    } catch {
+      return null;
+    }
+  });
+
+  // Live Data State — ONLY read exact full Dashboard cache key, never partial 'orders:' caches from other pages
+  const initialFullOrders = useMemo(() => loadInitialCache('orders:{"limit":5000}', null), []);
+  const [hasFullData, setHasFullData] = useState(() => Array.isArray(initialFullOrders) && initialFullOrders.length > 0);
+  const [rawOrders, setRawOrders] = useState(() => (Array.isArray(initialFullOrders) ? initialFullOrders : []));
+  const [rawReturns, setRawReturns] = useState(() => loadInitialCache('returns:{"limit":5000}', []));
   const [productsList, setProductsList] = useState(() => loadInitialCache('products:all', []));
-  const [purchaseOrdersList, setPurchaseOrdersList] = useState(() => loadInitialCache('purchase_orders', []));
-  const [customersList, setCustomersList] = useState(() => loadInitialCache('customers:', []));
+  const [purchaseOrdersList, setPurchaseOrdersList] = useState(() => loadInitialCache('purchase_orders:{"limit":2000}', []));
+  const [customersList, setCustomersList] = useState(() => loadInitialCache('customers:{"limit":1000}', []));
 
   const loadData = async () => {
     try {
@@ -69,13 +85,20 @@ export default function DashboardPage() {
       setProductsList(pList);
       setPurchaseOrdersList(poList);
       setCustomersList(cList);
+      setHasFullData(true);
     } catch (e) {
       console.warn("Dashboard sync warning:", e);
+      setHasFullData(true);
     }
   };
 
   useEffect(() => {
     loadData();
+    const handleDataChanged = () => {
+      loadData();
+    };
+    window.addEventListener('app:data-changed', handleDataChanged);
+    return () => window.removeEventListener('app:data-changed', handleDataChanged);
   }, []);
 
   // Purchase Cost Map (Moving Weighted Average)
@@ -219,8 +242,12 @@ export default function DashboardPage() {
     });
   };
 
+  const rangeCacheKey = typeof timeRange === 'string'
+    ? timeRange
+    : (timeRange?.mode === 'custom' ? `${timeRange.start || ''}_${timeRange.end || ''}` : (timeRange?.label || 'Tháng này'));
+
   // Main Card Metrics (Selected timeRange)
-  const period = useMemo(() => {
+  const computedPeriod = useMemo(() => {
     const matchedOrders = filterByRange(normalizedOrders, timeRange);
     const matchedReturns = filterByRange(normalizedReturns, timeRange);
 
@@ -238,6 +265,10 @@ export default function DashboardPage() {
       returnAmount
     };
   }, [normalizedOrders, normalizedReturns, timeRange]);
+
+  const period = (!hasFullData && cachedSnapshot?.periods?.[rangeCacheKey])
+    ? cachedSnapshot.periods[rangeCacheKey]
+    : ((!hasFullData && cachedSnapshot?.defaultPeriod) ? cachedSnapshot.defaultPeriod : computedPeriod);
 
   // Monthly Revenue Chart Data
   const { chartRevenue, prevChartRevenue, chartData, pct, isUp } = useMemo(() => {
@@ -355,10 +386,65 @@ export default function DashboardPage() {
   }, [normalizedOrders, filterCust]);
 
   // Recent Activities
-  const recentOrders = useMemo(() => {
+  const computedRecentOrders = useMemo(() => {
     const list = [...(rawOrders || [])].slice(0, 10);
     return list;
   }, [rawOrders]);
+
+  const displayTopProducts = (!hasFullData && cachedSnapshot?.topProducts) ? cachedSnapshot.topProducts : topProducts;
+  const displayTopCustomers = (!hasFullData && cachedSnapshot?.topCustomers) ? cachedSnapshot.topCustomers : topCustomers;
+  const displayRecentOrders = (!hasFullData && cachedSnapshot?.recentOrders) ? cachedSnapshot.recentOrders : computedRecentOrders;
+  const displayChartRevenue = (!hasFullData && cachedSnapshot?.chartRevenue !== undefined) ? cachedSnapshot.chartRevenue : chartRevenue;
+  const displayChartData = (!hasFullData && cachedSnapshot?.chartData) ? cachedSnapshot.chartData : chartData;
+  const displayPct = (!hasFullData && cachedSnapshot?.pct !== undefined) ? cachedSnapshot.pct : pct;
+  const displayIsUp = (!hasFullData && cachedSnapshot?.isUp !== undefined) ? cachedSnapshot.isUp : isUp;
+  const displayMaxRev = useMemo(() => Math.max(...(displayChartData || []).map(r => r.revenue), 1), [displayChartData]);
+  const displayProductsCount = productsList?.length || cachedSnapshot?.totalProducts || 0;
+  const displayCustomersCount = customersList?.length || cachedSnapshot?.totalCustomers || 0;
+
+  // Persist compact (~3KB) verified full-dataset snapshot so subsequent reloads never flash partial/negative numbers
+  useEffect(() => {
+    if (!hasFullData) return;
+    try {
+      const lightRecent = (computedRecentOrders || []).map(o => ({
+        id: o.id,
+        status: o.status,
+        type: o.type,
+        createdBy: o.createdBy,
+        seller: o.seller ? { name: o.seller.name } : undefined,
+        user: o.user ? { fullName: o.user.fullName } : undefined,
+        total: o.total,
+        revenue: o.revenue,
+        createdAt: o.createdAt,
+        time: o.time,
+      }));
+      const nextPeriods = {
+        ...(cachedSnapshot?.periods || {}),
+        [rangeCacheKey]: computedPeriod,
+      };
+      const snapshotPayload = {
+        timestamp: Date.now(),
+        expiry: Date.now() + 24 * 3600 * 1000,
+        data: {
+          defaultPeriod: computedPeriod,
+          periods: nextPeriods,
+          chartRevenue,
+          chartData,
+          pct,
+          isUp,
+          topProducts,
+          topCustomers,
+          recentOrders: lightRecent,
+          totalProducts: productsList?.length || 0,
+          totalCustomers: customersList?.length || 0,
+        },
+      };
+      const serialized = JSON.stringify(snapshotPayload);
+      sessionStorage.setItem(snapshotStorageKey, serialized);
+      localStorage.setItem(snapshotStorageKey, serialized);
+      setCachedSnapshot(snapshotPayload.data);
+    } catch {}
+  }, [hasFullData, rangeCacheKey, computedPeriod, chartRevenue, chartData, pct, isUp, topProducts, topCustomers, computedRecentOrders, productsList?.length, customersList?.length, snapshotStorageKey]);
 
   const TIME_OPTIONS = [
     { value: 'Hôm nay', label: 'Hôm nay' },
@@ -403,6 +489,10 @@ export default function DashboardPage() {
       }
     });
   };
+
+  if (!hasFullData && !cachedSnapshot) {
+    return <DashboardSkeleton />;
+  }
 
   return (
     <div className="flex flex-col gap-5 max-w-full font-sans pb-6">
@@ -463,7 +553,7 @@ export default function DashboardPage() {
                   </button>
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl sm:text-3xl font-black text-emerald-600 tracking-tight">
+                  <span className={`text-2xl sm:text-3xl font-black tracking-tight ${period.profit < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
                     {showProfit ? fmtSmart(period.profit) : '••••••••'}
                   </span>
                 </div>
@@ -531,10 +621,10 @@ export default function DashboardPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-5 gap-3">
               <div className="flex items-center gap-3 flex-wrap">
                 <h3 className="text-base font-extrabold text-gray-900 m-0">Doanh thu thuần</h3>
-                <span className="text-lg font-black text-primary">{fmt(chartRevenue)} đ</span>
-                <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full flex items-center gap-0.5 ${isUp ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-600 border border-red-200'}`}>
-                  {isUp ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
-                  {pct}%
+                <span className="text-lg font-black text-primary">{fmt(displayChartRevenue)} đ</span>
+                <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full flex items-center gap-0.5 ${displayIsUp ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-600 border border-red-200'}`}>
+                  {displayIsUp ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+                  {displayPct}%
                 </span>
               </div>
               <div className="w-36 self-end sm:self-auto">
@@ -575,11 +665,11 @@ export default function DashboardPage() {
 
             {/* Bar chart */}
             <div className="flex items-end gap-[3px] sm:gap-[4px] h-[150px] sm:h-[180px] px-1 sm:px-2 overflow-x-auto custom-scrollbar">
-              {chartData.map((r, i) => (
+              {displayChartData.map((r, i) => (
                 <div key={i} className="flex-1 min-w-[12px] sm:min-w-[16px] flex flex-col items-center gap-1 group cursor-pointer">
                   <div
                     className="w-full bg-blue-100 group-hover:bg-primary rounded-t-sm transition-all duration-200 min-h-[4px]"
-                    style={{ height: `${Math.max((r.revenue / maxRev) * 140, 4)}px` }}
+                    style={{ height: `${Math.max((r.revenue / displayMaxRev) * 140, 4)}px` }}
                     title={`${r.day}: ${fmt(r.revenue)} đ`}
                   />
                   <span className="text-[9px] sm:text-[10px] font-bold text-gray-400 group-hover:text-primary transition-colors">{String(r.day).padStart(2, '0')}</span>
@@ -609,7 +699,7 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="space-y-3">
-                {(topProducts || []).map((p, i) => (
+                {(displayTopProducts || []).map((p, i) => (
                   <div key={i} className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-gray-50/80 transition-colors">
                     <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
                       i === 0 ? 'bg-amber-100 text-amber-800' : i === 1 ? 'bg-gray-200 text-gray-700' : i === 2 ? 'bg-orange-100 text-orange-700' : 'bg-gray-100 text-gray-500'
@@ -619,7 +709,7 @@ export default function DashboardPage() {
                     <span className="text-xs font-extrabold text-primary shrink-0">{fmt(p.total_revenue)}</span>
                   </div>
                 ))}
-                {(!topProducts || topProducts.length === 0) && (
+                {(!displayTopProducts || displayTopProducts.length === 0) && (
                   <div className="text-center py-6 text-gray-400 text-xs font-medium">
                     <Package size={24} className="mx-auto text-gray-300 mb-1.5" />
                     Chưa có dữ liệu hàng hóa
@@ -647,7 +737,7 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="space-y-3">
-                {(topCustomers || []).map((c, i) => (
+                {(displayTopCustomers || []).map((c, i) => (
                   <div key={i} className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-gray-50/80 transition-colors">
                     <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
                       i === 0 ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-500'
@@ -657,7 +747,7 @@ export default function DashboardPage() {
                     <span className="text-xs font-extrabold text-primary shrink-0">{fmt(c.total_spent)}</span>
                   </div>
                 ))}
-                {(!topCustomers || topCustomers.length === 0) && (
+                {(!displayTopCustomers || displayTopCustomers.length === 0) && (
                   <div className="text-center py-6 text-gray-400 text-xs font-medium">
                     <Users size={24} className="mx-auto text-gray-300 mb-1.5" />
                     Chưa có dữ liệu khách hàng
@@ -680,7 +770,7 @@ export default function DashboardPage() {
                 <ArrowUpRight size={14} className="text-gray-400" />
               </div>
               <div className="text-xs font-bold text-gray-500">Sản phẩm</div>
-              <div className="text-base font-black text-gray-900 mt-0.5">{productsList?.length || 0}</div>
+              <div className="text-base font-black text-gray-900 mt-0.5">{displayProductsCount}</div>
             </Link>
 
             <Link to="/customers" className="bg-white p-3.5 rounded-2xl border border-gray-100 shadow-sm hover:border-primary/40 transition-all no-underline">
@@ -689,7 +779,7 @@ export default function DashboardPage() {
                 <ArrowUpRight size={14} className="text-gray-400" />
               </div>
               <div className="text-xs font-bold text-gray-500">Khách hàng</div>
-              <div className="text-base font-black text-gray-900 mt-0.5">{customersList?.length || 0}</div>
+              <div className="text-base font-black text-gray-900 mt-0.5">{displayCustomersCount}</div>
             </Link>
           </div>
 
@@ -697,10 +787,10 @@ export default function DashboardPage() {
           <div className="bg-white border border-gray-100 shadow-sm rounded-2xl p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm sm:text-base font-extrabold text-gray-900 m-0">Hoạt động gần đây</h3>
-              <Link to="/orders" className="text-xs font-bold text-primary hover:underline no-underline">Xem tất cả</Link>
+              <Link to="/invoices" className="text-xs font-bold text-primary hover:underline no-underline">Xem tất cả</Link>
             </div>
             <div className="space-y-3.5 overflow-y-auto pr-1 custom-scrollbar flex-1 max-h-[500px]">
-              {(recentOrders || []).map((o, i) => {
+              {(displayRecentOrders || []).map((o, i) => {
                 const isReturn = o.status === 'RETURNED' || o.type === 'RETURN';
                 return (
                   <div key={i} className="flex items-start gap-3 p-2 rounded-xl hover:bg-gray-50/80 transition-colors">
@@ -712,7 +802,7 @@ export default function DashboardPage() {
                     <div className="flex-1 min-w-0">
                       <div className="text-xs text-gray-700 font-medium leading-snug">
                         <span className="font-extrabold text-gray-900">{o.createdBy || o.seller?.name || o.user?.fullName || 'Quản trị viên'}</span> vừa 
-                        <Link to="/orders" className="text-primary hover:underline font-bold mx-1 no-underline">
+                        <Link to="/invoices" className="text-primary hover:underline font-bold mx-1 no-underline">
                           {isReturn ? 'trả đơn hàng' : 'bán đơn hàng'}
                         </Link> 
                         giá trị <span className="font-extrabold text-gray-900">{fmt(o.total || o.revenue)} đ</span>
@@ -724,7 +814,7 @@ export default function DashboardPage() {
                   </div>
                 );
               })}
-              {(!recentOrders || recentOrders.length === 0) && (
+              {(!displayRecentOrders || displayRecentOrders.length === 0) && (
                 <div className="text-center py-8 text-gray-400 text-xs font-medium">
                   <ShoppingCart size={28} className="mx-auto text-gray-200 mb-2" />
                   Chưa có hoạt động nào gần đây

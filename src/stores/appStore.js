@@ -13,10 +13,12 @@ export const useAppStore = create((set) => ({
   // Current user
   user: JSON.parse(localStorage.getItem('user') || 'null'),
   setUser: (user) => {
+    try { sessionStorage.removeItem('manual_logout'); } catch {}
     localStorage.setItem('user', JSON.stringify(user));
     set({ user });
   },
   logout: () => {
+    try { sessionStorage.setItem('manual_logout', '1'); } catch {}
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     set({ user: null });

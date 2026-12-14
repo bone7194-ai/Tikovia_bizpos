@@ -8,7 +8,7 @@ import {
   Plus, Download, Search, ClipboardList, Star, Filter, Columns3, Trash2, Copy, Save, MoreHorizontal, Calendar, X, SlidersHorizontal, Eye, Printer, ExternalLink, User, ChevronDown
 } from 'lucide-react';
 // Dynamic imports will be used for exportCSV to speed up route loading
-import { copyToClipboard } from '../../utils/exportUtils';
+import { copyToClipboard, printHTML } from '../../utils/exportUtils';
 import Pagination from '../../components/common/Pagination';
 import { inDateRange, getRangeByCreatedLabel, buildCustomRange, formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
 
@@ -74,8 +74,9 @@ const normalizeReturn = (o) => {
     items: Array.isArray(o.items) && o.items.length > 0 ? o.items.map(it => ({
       ...it,
       id: it.id,
-      product_sku: it.product?.sku || it.sku || '',
-      product_name: it.product?.name || it.name || '',
+      productId: it.productId || it.product_id || it.product?.id || null,
+      product_sku: it.product?.sku || it.product_sku || it.sku || '',
+      product_name: it.product?.name || it.product_name || it.name || '',
       unit: it.unit || it.product?.unit || 'Cái',
       quantity: Number(it.quantity || 0),
       price: Number(it.price || 0),
@@ -155,13 +156,16 @@ export default function ReturnsPage() {
       const r = await returnAPI.getAll({ limit: 500 });
       const rawList = Array.isArray(r) ? r : (r.data || []);
       const nextList = rawList.map(normalizeReturn);
-      if (nextList.length > 0) {
-        window.__tikovia_returns_cache = nextList;
-        try {
+      window.__tikovia_returns_cache = nextList;
+      try {
+        if (nextList.length > 0) {
           sessionStorage.setItem('tikovia_returns_cache', JSON.stringify(nextList));
           localStorage.setItem('tikovia_returns_cache', JSON.stringify(nextList));
-        } catch (e) {}
-      }
+        } else {
+          sessionStorage.removeItem('tikovia_returns_cache');
+          localStorage.removeItem('tikovia_returns_cache');
+        }
+      } catch (e) {}
       setReturns(nextList);
     } catch {
       setReturns([]);
@@ -403,11 +407,7 @@ export default function ReturnsPage() {
         </div>
       `;
     
-    const printWin = window.open('', '_blank');
-    if (printWin) {
-      printWin.document.write(`<html><head><title>In phiếu trả hàng</title></head><body onload="window.print();window.close();">${returnHTML}</body></html>`);
-      printWin.document.close();
-    }
+    printHTML(returnHTML, `In phiếu trả hàng ${o.code || ''}`);
   };
 
   const columnMenuRef = useRef(null);

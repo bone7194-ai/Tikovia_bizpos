@@ -15,6 +15,19 @@ const toLocalISOString = (dateOrStr) => {
   return new Date(d.getTime() - tzOffset).toISOString().slice(0, 16);
 };
 
+const computeSafeUnitPrice = (it) => {
+  const boughtQty = Number(it.quantity || 0);
+  const unitPrice = Number(it.price ?? it.unit_price ?? 0);
+  const itemDiscount = Number(it.discount || 0);
+  const rawLineTotal = (it.total !== undefined && it.total !== null)
+    ? Number(it.total)
+    : (boughtQty * unitPrice - itemDiscount);
+  if (boughtQty > 0 && Number.isFinite(rawLineTotal)) {
+    return Math.max(0, Math.round(rawLineTotal / boughtQty));
+  }
+  return Math.max(0, Math.round(Number.isFinite(unitPrice) ? unitPrice : 0));
+};
+
 export default function ReturnOrderPage() {
   const { orderId } = useParams();
   const navigate = useNavigate();
@@ -51,8 +64,8 @@ export default function ReturnOrderPage() {
   const loadInitialData = async () => {
     try {
       const [custRes, ordRes, prodRes] = await Promise.all([
-        customerAPI.getAll().catch(() => []),
-        orderAPI.getAll({ limit: 500 }).catch(() => []),
+        customerAPI.getAll({ limit: 5000 }).catch(() => []),
+        orderAPI.getAll({ limit: 1000 }).catch(() => []),
         productAPI.getAll().catch(() => [])
       ]);
       setCustomers(Array.isArray(custRes?.data) ? custRes.data : (Array.isArray(custRes) ? custRes : []));
@@ -67,6 +80,46 @@ export default function ReturnOrderPage() {
     loadInitialData();
   }, []);
 
+  // Backend search for older invoices by code/customer name when typing in orderSearch
+  useEffect(() => {
+    const q = orderSearch.trim();
+    if (q.length < 2) return;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await orderAPI.getAll({ search: q, limit: 50 });
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        if (list.length > 0) {
+          setOrders(prev => {
+            const existingIds = new Set(prev.map(o => String(o.id)));
+            const added = list.filter(o => o && !existingIds.has(String(o.id)));
+            return added.length > 0 ? [...added, ...prev] : prev;
+          });
+        }
+      } catch {}
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [orderSearch]);
+
+  // Fetch selected customer's invoices from backend so older orders of that customer are always available
+  useEffect(() => {
+    if (!customer?.id) return;
+    let active = true;
+    orderAPI.getAll({ customerId: customer.id, limit: 200 })
+      .then(res => {
+        if (!active) return;
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        if (list.length > 0) {
+          setOrders(prev => {
+            const existingIds = new Set(prev.map(o => String(o.id)));
+            const added = list.filter(o => o && !existingIds.has(String(o.id)));
+            return added.length > 0 ? [...added, ...prev] : prev;
+          });
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [customer?.id]);
+
   useEffect(() => {
     const onDocClick = (e) => {
       if (productDropdownRef.current && !productDropdownRef.current.contains(e.target)) setProductDropdownOpen(false);
@@ -78,24 +131,28 @@ export default function ReturnOrderPage() {
 
   const handleAddProductItem = (p) => {
     if (!p) return;
-    const existing = items.find(it => String(it.id) === String(p.id) || String(it.sku) === String(p.sku));
+    const existing = items.find(it => !order && (String(it.productId || it.id) === String(p.id) || (p.sku && String(it.sku) === String(p.sku))));
     if (existing) {
+      const targetKey = existing.rowId || existing.id;
       setItems(prev => prev.map(it => 
-        (String(it.id) === String(p.id) || String(it.sku) === String(p.sku))
+        (it.rowId || it.id) === targetKey
           ? { ...it, return_quantity: (parseFloat(it.return_quantity) || 0) + 1 }
           : it
       ));
     } else {
+      const rowId = `manual_${p.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       setItems(prev => [
         ...prev,
         {
+          rowId,
           id: p.id,
+          productId: Number(p.id),
           sku: p.sku || `SP00${prev.length + 1}`,
           name: p.name,
           unit: p.unit || 'Cái',
           max_quantity: 999999,
           return_quantity: 1,
-          return_price: Number(p.sellPrice || p.price || 0),
+          return_price: Math.max(0, Math.round(Number(p.sellPrice || p.price || 0))),
           note: ''
         }
       ]);
@@ -103,38 +160,81 @@ export default function ReturnOrderPage() {
     toast.success(`Đã thêm ${p.name} vào danh sách trả hàng`);
   };
 
+  const applyOrderData = (data) => {
+    if (!data) return false;
+    setOrder(data);
+    if (data.customer) {
+      setCustomer(data.customer);
+    } else if (data.customer_name && data.customer_name !== 'Khách lẻ') {
+      setCustomer({
+        id: data.customerId || data.customer_id || null,
+        name: data.customer_name,
+        phone: data.customer_phone || '',
+        debt: data.customer?.totalDebt || data.customer?.debt || 0,
+      });
+    } else if (data.customerId || data.customer_id) {
+      setCustomer({
+        id: data.customerId || data.customer_id,
+        name: data.customer_name || 'Khách hàng',
+        phone: data.customer_phone || '',
+        debt: 0,
+      });
+    }
+
+    const rawOrderItems = Array.isArray(data.items) && data.items.length > 0
+      ? data.items
+      : (Array.isArray(data._items) ? data._items : []);
+
+    if (rawOrderItems.length > 0) {
+      setItems(rawOrderItems.map((it, idx) => {
+        const boughtQty = Number(it.quantity || 0);
+        const pricePerUnit = computeSafeUnitPrice(it);
+        const prodId = Number(it.productId || it.product_id || it.product?.id || 0);
+
+        return {
+          rowId: `order_line_${data.id || 'o'}_${it.id || idx}_${idx}`,
+          id: prodId || it.id,
+          productId: prodId > 0 ? prodId : null,
+          sku: it.product?.sku || it.product_sku || it.sku || `SP00${idx + 1}`,
+          name: it.product?.name || it.product_name || it.name || '',
+          unit: it.product?.unit || it.unit || 'Cái',
+          max_quantity: boughtQty > 0 ? boughtQty : 999999,
+          return_quantity: boughtQty,
+          return_price: pricePerUnit,
+          note: '',
+        };
+      }));
+      return true;
+    }
+    return false;
+  };
+
   const loadOrderDetails = async (id) => {
+    const preloaded = location.state?.preloadedOrder;
+    const matchesPreloaded = preloaded && (
+      String(preloaded.id) === String(id) ||
+      String(preloaded.code) === String(id) ||
+      String(preloaded.order_code) === String(id)
+    );
+
+    let appliedPreloaded = false;
+    if (matchesPreloaded) {
+      appliedPreloaded = applyOrderData(preloaded);
+      if (appliedPreloaded) setLoading(false);
+    }
+
     try {
-      setLoading(true);
+      if (!appliedPreloaded) setLoading(true);
       const data = await orderAPI.getById(id);
-      setOrder(data);
-      if (data.customer) {
-        setCustomer(data.customer);
-      } else if (data.customer_name) {
-        setCustomer({ id: data.customerId || data.customer_id, name: data.customer_name, phone: data.customer_phone, debt: data.customer?.debt || 0 });
-      }
-      
-      if (Array.isArray(data.items)) {
-        setItems(data.items.map((it, idx) => {
-          const boughtQty = Number(it.quantity || 0);
-          const unitPrice = Number(it.price || it.unit_price || 0);
-          const itemDiscount = Number(it.discount || 0);
-          const pricePerUnit = unitPrice - (itemDiscount / boughtQty);
-          
-          return {
-            id: it.productId || it.product?.id || it.id,
-            sku: it.product?.sku || it.product_sku || `SP00${idx+1}`,
-            name: it.product?.name || it.product_name || '',
-            unit: it.product?.unit || it.unit || 'Cái',
-            max_quantity: boughtQty,
-            return_quantity: boughtQty,
-            return_price: pricePerUnit,
-            note: '',
-          };
-        }));
+      if (data && (data.id || data.code || data.order_code)) {
+        applyOrderData(data);
+      } else if (!appliedPreloaded) {
+        toast.error('Không tìm thấy đơn hàng');
       }
     } catch (err) {
-      toast.error('Không tìm thấy đơn hàng');
+      if (!appliedPreloaded) {
+        toast.error('Không tìm thấy đơn hàng');
+      }
     } finally {
       setLoading(false);
     }
@@ -163,6 +263,15 @@ export default function ReturnOrderPage() {
         } catch (e) {}
       }
 
+      if ((!pr || !Array.isArray(pr.items) || pr.items.length === 0) && cloneReturnId) {
+        try {
+          const fetchedReturn = await returnAPI.getById(cloneReturnId);
+          if (fetchedReturn) {
+            pr = { ...(pr || {}), ...fetchedReturn };
+          }
+        } catch (e) {}
+      }
+
       if (pr) {
         setLoading(true);
 
@@ -176,7 +285,7 @@ export default function ReturnOrderPage() {
             code: pr.customer_code || '',
             phone: pr.customer_phone || ''
           });
-        } else if (pr.customer_name) {
+        } else if (pr.customer_name && pr.customer_name !== 'Khách lẻ') {
           setCustomer({
             name: pr.customer_name,
             code: pr.customer_code || '',
@@ -186,8 +295,8 @@ export default function ReturnOrderPage() {
 
         // 2. Khôi phục ghi chú, phí trả hàng, số tiền đã trả khách
         if (pr.reason || pr.note) setNote(pr.reason || pr.note || '');
-        if (pr.discount !== undefined) setDiscountStr(fmt(Number(pr.discount)));
-        if (pr.paid !== undefined) setPaidAmountStr(fmt(Number(pr.paid)));
+        if (pr.discount !== undefined) setDiscountStr(fmt(Math.round(Number(pr.discount) || 0)));
+        if (pr.paid !== undefined) setPaidAmountStr(fmt(Math.round(Number(pr.paid) || 0)));
 
         // 3. Khôi phục Hóa đơn liên kết và danh sách sản phẩm trả
         const ordId = pr.orderId || pr.order_id || pr.order?.id;
@@ -196,27 +305,28 @@ export default function ReturnOrderPage() {
             const orderData = await orderAPI.getById(ordId);
             setOrder(orderData);
             
-            if (Array.isArray(orderData.items)) {
+            if (Array.isArray(orderData?.items)) {
               const mappedItems = orderData.items.map((it, idx) => {
                 const boughtQty = Number(it.quantity || 0);
-                const unitPrice = Number(it.price || it.unit_price || 0);
-                const itemDiscount = Number(it.discount || 0);
-                const pricePerUnit = unitPrice - (itemDiscount / boughtQty);
+                const pricePerUnit = computeSafeUnitPrice(it);
+                const prodId = Number(it.productId || it.product_id || it.product?.id || 0);
                 
                 // Khớp sản phẩm với đơn trả hàng cũ để lấy số lượng và giá trả lại
                 const cloneItem = pr.items?.find(ci => 
-                  String(ci.productId || ci.product_id || ci.product?.id || ci.id) === String(it.productId || it.product?.id || it.id) ||
-                  String(ci.product_sku || ci.sku) === String(it.product?.sku || it.product_sku || it.sku)
+                  (prodId > 0 && String(ci.productId || ci.product_id || ci.product?.id) === String(prodId)) ||
+                  String(ci.product_sku || ci.product?.sku || ci.sku) === String(it.product?.sku || it.product_sku || it.sku)
                 );
                 
                 return {
-                  id: it.productId || it.product?.id || it.id,
-                  sku: it.product?.sku || it.product_sku || `SP00${idx+1}`,
-                  name: it.product?.name || it.product_name || '',
+                  rowId: `clone_ord_${idx}_${Date.now()}`,
+                  id: prodId || it.id,
+                  productId: prodId > 0 ? prodId : null,
+                  sku: it.product?.sku || it.product_sku || it.sku || `SP00${idx+1}`,
+                  name: it.product?.name || it.product_name || it.name || '',
                   unit: it.product?.unit || it.unit || 'Cái',
-                  max_quantity: boughtQty,
+                  max_quantity: boughtQty > 0 ? boughtQty : 999999,
                   return_quantity: cloneItem ? Number(cloneItem.quantity || cloneItem.return_quantity || 0) : 0,
-                  return_price: cloneItem ? Number(cloneItem.price || cloneItem.return_price || 0) : pricePerUnit,
+                  return_price: cloneItem ? Math.max(0, Math.round(Number(cloneItem.price || cloneItem.return_price || 0))) : pricePerUnit,
                   note: cloneItem?.note || '',
                 };
               });
@@ -228,16 +338,21 @@ export default function ReturnOrderPage() {
         } else {
           // Không có hóa đơn liên kết, khôi phục trực tiếp danh sách sản phẩm
           if (Array.isArray(pr.items)) {
-            setItems(pr.items.map((it, idx) => ({
-              id: it.productId || it.product_id || it.product?.id || it.id,
-              sku: it.product_sku || it.sku || `SP00${idx+1}`,
-              name: it.product_name || it.name || '',
-              unit: it.unit || it.product?.unit || 'Cái',
-              max_quantity: 999999,
-              return_quantity: Number(it.quantity || it.return_quantity || 0),
-              return_price: Number(it.price || it.return_price || 0),
-              note: it.note || '',
-            })));
+            setItems(pr.items.map((it, idx) => {
+              const explicitProdId = Number(it.productId || it.product_id || it.product?.id || 0);
+              return {
+                rowId: `clone_direct_${idx}_${Date.now()}`,
+                id: explicitProdId || it.id,
+                productId: explicitProdId > 0 ? explicitProdId : null,
+                sku: it.product_sku || it.product?.sku || it.sku || `SP00${idx+1}`,
+                name: it.product_name || it.product?.name || it.name || '',
+                unit: it.unit || it.product?.unit || 'Cái',
+                max_quantity: 999999,
+                return_quantity: Number(it.quantity || it.return_quantity || 0),
+                return_price: Math.max(0, Math.round(Number(it.price || it.return_price || 0))),
+                note: it.note || '',
+              };
+            }));
           }
         }
 
@@ -332,19 +447,19 @@ export default function ReturnOrderPage() {
   const actualPaid = paidAmountStr === '' ? Math.max(0, customerMustReceive - currentDebt) : (Number(paidAmountStr.replace(/\D/g, '')) || 0);
   const debtCalculation = customerMustReceive - actualPaid;
 
-  const handleQuantityChange = (id, val) => {
+  const handleQuantityChange = (rowKey, val) => {
     setItems(prev => prev.map(it => {
-      if (it.id === id) {
-        const sanitized = val.replace(/[^0-9.,]/g, '').replace(',', '.');
+      if ((it.rowId || it.id) === rowKey) {
+        const sanitized = String(val).replace(/[^0-9.,]/g, '').replace(',', '.');
         return { ...it, return_quantity: sanitized };
       }
       return it;
     }));
   };
 
-  const handleQuantityBlur = (id, val) => {
+  const handleQuantityBlur = (rowKey, val) => {
     setItems(prev => prev.map(it => {
-      if (it.id === id) {
+      if ((it.rowId || it.id) === rowKey) {
         let num = parseFloat(val) || 0;
         num = Math.min(it.max_quantity, Math.max(0, num));
         return { ...it, return_quantity: num };
@@ -353,26 +468,27 @@ export default function ReturnOrderPage() {
     }));
   };
 
-  const handlePriceChange = (id, val) => {
+  const handlePriceChange = (rowKey, val) => {
     setItems(prev => prev.map(it => {
-      if (it.id === id) {
-        return { ...it, return_price: Number(val.replace(/\D/g, '')) || 0 };
+      if ((it.rowId || it.id) === rowKey) {
+        const num = typeof val === 'number' ? Math.round(val) : (Number(String(val).replace(/\D/g, '')) || 0);
+        return { ...it, return_price: Math.max(0, num) };
       }
       return it;
     }));
   };
 
-  const handleNoteChange = (id, val) => {
+  const handleNoteChange = (rowKey, val) => {
     setItems(prev => prev.map(it => {
-      if (it.id === id) {
+      if ((it.rowId || it.id) === rowKey) {
         return { ...it, note: val };
       }
       return it;
     }));
   };
 
-  const handleRemoveItem = (id) => {
-    setItems(prev => prev.filter(it => it.id !== id));
+  const handleRemoveItem = (rowKey) => {
+    setItems(prev => prev.filter(it => (it.rowId || it.id) !== rowKey));
   };
 
   const handlePrintPreview = () => {
@@ -570,34 +686,79 @@ export default function ReturnOrderPage() {
   };
 
   const handleSaveReturn = async () => {
+    if (saving) return;
     const validItems = items.filter(it => (parseFloat(it.return_quantity) || 0) > 0);
     if (validItems.length === 0) {
       toast.error('Vui lòng chọn ít nhất 1 sản phẩm có số lượng trả > 0');
       return;
     }
 
+    const mappedPayloadItems = [];
+    for (const it of validItems) {
+      let resolvedProdId = Number(it.productId || 0);
+      if (!resolvedProdId && it.sku) {
+        const matchedProd = products.find(
+          p => String(p.sku || '').trim().toLowerCase() === String(it.sku).trim().toLowerCase()
+        );
+        if (matchedProd?.id) resolvedProdId = Number(matchedProd.id);
+      }
+      if (!resolvedProdId && Number(it.id) > 0) {
+        resolvedProdId = Number(it.id);
+      }
+      if (!Number.isInteger(resolvedProdId) || resolvedProdId <= 0) {
+        toast.error(`Không xác định được mã sản phẩm cho mặt hàng "${it.name || it.sku || ''}"`);
+        return;
+      }
+
+      const qty = parseFloat(String(it.return_quantity).replace(',', '.')) || 0;
+      const cleanPrice = Math.max(0, Math.round(Number(it.return_price) || 0));
+      if (qty <= 0) continue;
+
+      mappedPayloadItems.push({
+        productId: resolvedProdId,
+        quantity: qty,
+        price: cleanPrice,
+      });
+    }
+
+    if (mappedPayloadItems.length === 0) {
+      toast.error('Vui lòng chọn ít nhất 1 sản phẩm hợp lệ để trả hàng');
+      return;
+    }
+
+    const parsedDate = returnDate ? new Date(returnDate) : new Date();
+    const safeCreatedAt = !isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : new Date().toISOString();
+    const resolvedOrderId = order?.id && Number.isInteger(Number(order.id)) ? Number(order.id) : null;
+    const resolvedCustomerId = customer?.id && Number.isInteger(Number(customer.id))
+      ? Number(customer.id)
+      : (order?.customerId && Number.isInteger(Number(order.customerId)) ? Number(order.customerId) : null);
+
     setSaving(true);
     try {
       const payload = {
-        orderId: order ? Number(order.id) : null,
-        customerId: customer?.id ? Number(customer.id) : null,
-        items: validItems.map(it => ({
-          productId: Number(it.productId || it.id),
-          quantity: Number(it.return_quantity),
-          price: Number(it.return_price)
-        })),
-        createdAt: returnDate ? new Date(returnDate).toISOString() : new Date().toISOString(),
-        discount: returnFee,
-        paid: actualPaid,
+        orderId: resolvedOrderId,
+        customerId: resolvedCustomerId,
+        items: mappedPayloadItems,
+        createdAt: safeCreatedAt,
+        discount: Math.max(0, Math.round(Number(returnFee) || 0)),
+        paid: Math.max(0, Math.round(Number(actualPaid) || 0)),
         reason: note || ''
       };
 
       const res = await returnAPI.create(payload);
       toast.success(`Tạo phiếu trả hàng thành công! Mã: ${res?.code || ''}`);
-      printReturnReceipt(res);
+      try {
+        printReturnReceipt(res);
+      } catch (printErr) {
+        console.warn('Không thể mở khung in phiếu trả hàng:', printErr);
+      }
       navigate('/returns');
     } catch (e) {
-      const msg = e.response?.data?.message || e.message;
+      const detailErrors = e.response?.data?.errors;
+      const detailMsg = Array.isArray(detailErrors) && detailErrors.length > 0
+        ? detailErrors.map(x => x.message).join(', ')
+        : null;
+      const msg = detailMsg || e.response?.data?.message || e.message;
       toast.error(`Lỗi khi lưu phiếu trả hàng: ${msg}`);
     } finally {
       setSaving(false);
@@ -754,11 +915,13 @@ export default function ReturnOrderPage() {
                   </tr>
                 </thead>
                 <tbody className="text-xs divide-y divide-gray-100">
-                  {items.map((it, idx) => (
-                    <tr key={it.id} className="hover:bg-blue-50/50 transition-colors group">
+                  {items.map((it, idx) => {
+                    const rowKey = it.rowId || it.id;
+                    return (
+                    <tr key={rowKey} className="hover:bg-blue-50/50 transition-colors group">
                       <td className="py-3 px-4 text-center">
                         <button 
-                          onClick={() => handleRemoveItem(it.id)}
+                          onClick={() => handleRemoveItem(rowKey)}
                           className="text-gray-400 hover:text-red-500 p-1.5 rounded-xl transition-colors cursor-pointer border-none bg-transparent"
                           title="Xóa dòng"
                         >
@@ -779,7 +942,7 @@ export default function ReturnOrderPage() {
                           <input 
                             type="text"
                             value={it.note}
-                            onChange={(e) => handleNoteChange(it.id, e.target.value)}
+                            onChange={(e) => handleNoteChange(rowKey, e.target.value)}
                             placeholder="Ghi chú..." 
                             className="text-[11px] text-gray-500 italic bg-transparent border-b border-dashed border-gray-300 focus:border-primary focus:outline-none px-1 py-0.5 w-48 font-medium"
                           />
@@ -792,8 +955,8 @@ export default function ReturnOrderPage() {
                           <input 
                             type="text"
                             value={it.return_quantity}
-                            onChange={(e) => handleQuantityChange(it.id, e.target.value)}
-                            onBlur={(e) => handleQuantityBlur(it.id, e.target.value)}
+                            onChange={(e) => handleQuantityChange(rowKey, e.target.value)}
+                            onBlur={(e) => handleQuantityBlur(rowKey, e.target.value)}
                             className="w-16 py-1 px-2 text-right font-bold text-gray-900 border border-gray-300 rounded-xl focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-inner"
                           />
                           <span className="text-gray-400 font-medium">/{it.max_quantity}</span>
@@ -802,18 +965,16 @@ export default function ReturnOrderPage() {
                       <td className="py-3 px-4 text-right">
                         <NumericInput 
                           value={it.return_price}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setItems(prev => prev.map(item => item.id === it.id ? { ...item, return_price: val } : item));
-                          }}
+                          onChange={(e) => handlePriceChange(rowKey, e.target.value)}
                           className="w-24 py-1 px-2 text-right font-bold text-gray-900 border border-gray-300 rounded-xl focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-inner"
                         />
                       </td>
                       <td className="py-3 px-4 text-right font-extrabold text-primary text-sm">
-                        {fmt((parseFloat(it.return_quantity) || 0) * it.return_price)}
+                        {fmt((parseFloat(it.return_quantity) || 0) * (Number(it.return_price) || 0))}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

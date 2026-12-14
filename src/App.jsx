@@ -1,11 +1,12 @@
 import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
-import { useEffect, Suspense, lazy } from 'react';
+import { useState, useEffect, Suspense, lazy } from 'react';
 import { Toaster } from 'react-hot-toast';
 import AppLayout from './components/layout/AppLayout';
 import ErrorBoundary from './components/ErrorBoundary';
 import { DashboardSkeleton } from './components/ui/Skeleton';
 import { useAppStore } from './stores/appStore';
 import { SocketProvider } from './context/SocketContext';
+import { authAPI } from './services/api';
 
 // Helper function to retry loading lazy dynamic imports if they fail (e.g. after a deploy)
 const lazyRetry = (componentImport) => {
@@ -67,10 +68,50 @@ function PageLoader() {
   );
 }
 
-// ─── Bảo vệ route: chưa đăng nhập → về trang Login ───
+// ─── Bảo vệ route: tự động khôi phục phiên nếu là Thiết bị đáng tin cậy, chưa đăng nhập → về trang Login ───
 function ProtectedRoute({ children }) {
-  const token = localStorage.getItem('token');
-  if (!token) {
+  const setUser = useAppStore((s) => s.setUser);
+  const [hasToken, setHasToken] = useState(() => Boolean(localStorage.getItem('token')));
+  const [restoring, setRestoring] = useState(() => {
+    const token = localStorage.getItem('token');
+    const deviceToken = localStorage.getItem('bizpos_device_token');
+    const manualLogout = sessionStorage.getItem('manual_logout') === '1';
+    return !token && Boolean(deviceToken) && !manualLogout;
+  });
+
+  useEffect(() => {
+    if (!restoring) return;
+    let cancelled = false;
+    const deviceToken = localStorage.getItem('bizpos_device_token');
+
+    authAPI
+      .restoreDeviceSession({ deviceToken })
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.token) {
+          if (res.tenant?.subdomain) {
+            localStorage.setItem('tenant_subdomain', res.tenant.subdomain);
+          }
+          localStorage.setItem('token', res.token);
+          if (res.user) setUser(res.user);
+          setHasToken(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRestoring(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [restoring, setUser]);
+
+  if (restoring) {
+    return <PageLoader />;
+  }
+
+  if (!hasToken && !localStorage.getItem('token')) {
     return <Navigate to="/login" replace />;
   }
   return children;

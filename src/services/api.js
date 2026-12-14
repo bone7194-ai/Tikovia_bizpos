@@ -16,7 +16,13 @@ export const api = axios.create({
 // ─── Request Interceptor: auto-attach token & tenant subdomain ───
 api.interceptors.request.use((config) => {
   const isSystemRoute = config.url?.includes('/system-login') || config.url?.includes('/system-me') || config.url?.includes('/tenants');
-  const isLoginRoute = config.url?.includes('/auth/login') || config.url?.includes('/system-login') || config.url?.includes('/auth/tenant');
+  const isLoginRoute =
+    config.url?.includes('/auth/login') ||
+    config.url?.includes('/auth/verify-otp') ||
+    config.url?.includes('/auth/resend-otp') ||
+    config.url?.includes('/auth/device-session') ||
+    config.url?.includes('/system-login') ||
+    config.url?.includes('/auth/tenant');
   const superAdminToken = localStorage.getItem('super_admin_token');
 
   if (isSystemRoute && superAdminToken) {
@@ -96,11 +102,11 @@ export const clientMemoryCache = {
       const keysToRemove = [];
       for (let i = 0; i < sessionStorage.length; i++) {
         const k = sessionStorage.key(i);
-        if (k && k.includes(pattern)) keysToRemove.push(k);
+        if (k && k.startsWith('TIKO_CACHE_') && k.includes(pattern)) keysToRemove.push(k);
       }
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.includes(pattern)) keysToRemove.push(k);
+        if (k && k.startsWith('TIKO_CACHE_') && k.includes(pattern)) keysToRemove.push(k);
       }
       keysToRemove.forEach(k => {
         sessionStorage.removeItem(k);
@@ -266,10 +272,44 @@ export const hasInitialCache = (pattern) => {
 
 export const notifyDataChanged = (type = 'general') => {
   if (typeof window !== 'undefined') {
-    clientMemoryCache.clear(type === 'general' ? '' : type);
+    if (type === 'general') {
+      clientMemoryCache.clear('');
+    } else {
+      clientMemoryCache.clear(type);
+      // Always invalidate dashboard snapshot whenever any business data changes
+      clientMemoryCache.deletePattern('dashboard');
+
+      // Cross-module cache invalidation so related screens update immediately (0ms stale delay)
+      if (type === 'return') {
+        ['orders', 'customers', 'cashbook', 'products'].forEach(p => clientMemoryCache.deletePattern(p));
+        window.__tikovia_returns_cache = null;
+        window.__tikovia_orders_cache = null;
+        window.__tikovia_customers_cache = null;
+        try {
+          ['tikovia_returns_cache', 'tikovia_orders_cache', 'tikovia_customers_cache'].forEach(k => {
+            sessionStorage.removeItem(k);
+            localStorage.removeItem(k);
+          });
+        } catch {}
+      } else if (type === 'purchase_return') {
+        ['purchase_orders', 'suppliers', 'cashbook', 'products'].forEach(p => clientMemoryCache.deletePattern(p));
+      } else if (type === 'order') {
+        ['customers', 'cashbook', 'products'].forEach(p => clientMemoryCache.deletePattern(p));
+        window.__tikovia_orders_cache = null;
+        window.__tikovia_customers_cache = null;
+        try {
+          ['tikovia_orders_cache', 'tikovia_customers_cache'].forEach(k => {
+            sessionStorage.removeItem(k);
+            localStorage.removeItem(k);
+          });
+        } catch {}
+      }
+    }
     window.dispatchEvent(new CustomEvent('app:data-changed', { detail: { type } }));
   }
 };
+
+let deviceSessionRefreshPromise = null;
 
 // ─── Response Interceptor: handle errors globally & emit realtime data change events ───
 api.interceptors.response.use(
@@ -277,33 +317,85 @@ api.interceptors.response.use(
     const method = res.config?.method?.toLowerCase();
     if (['post', 'put', 'delete', 'patch'].includes(method)) {
       const url = res.config?.url || '';
-      let type = 'general';
-      if (url.includes('/orders')) type = 'order';
-      else if (url.includes('/purchase-orders')) type = 'purchase_order';
-      else if (url.includes('/returns')) type = 'return';
-      else if (url.includes('/purchase-returns')) type = 'purchase_return';
-      else if (url.includes('/cashbook')) type = 'cashbook';
-      else if (url.includes('/customers')) type = 'customer';
-      else if (url.includes('/suppliers')) type = 'supplier';
-      else if (url.includes('/products')) type = 'product';
+      if (!url.includes('/auth/') && !url.includes('/system-login')) {
+        let type = 'general';
+        if (url.includes('/purchase-returns')) type = 'purchase_return';
+        else if (url.includes('/returns')) type = 'return';
+        else if (url.includes('/purchase-orders')) type = 'purchase_order';
+        else if (url.includes('/orders')) type = 'order';
+        else if (url.includes('/cashbook')) type = 'cashbook';
+        else if (url.includes('/customers')) type = 'customer';
+        else if (url.includes('/suppliers')) type = 'supplier';
+        else if (url.includes('/products')) type = 'product';
 
-      notifyDataChanged(type);
+        notifyDataChanged(type);
+      }
     }
     return res;
   },
-  (error) => {
+  async (error) => {
     const status = error.response?.status;
+    const errCode = error.response?.data?.code;
     const message = error.response?.data?.message || error.message;
+    const reqUrl = error.config?.url || '';
 
-    if (status === 401) {
-      if (window.location.pathname.startsWith('/system-admin')) {
-        localStorage.removeItem('super_admin_token');
-        localStorage.removeItem('super_admin_user');
-        window.location.href = '/system-admin/login';
-      } else {
-        localStorage.removeItem('token');
-        window.location.href = '/login';
+    const isAuthEndpoint =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/verify-otp') ||
+      reqUrl.includes('/auth/resend-otp') ||
+      reqUrl.includes('/auth/device-session') ||
+      reqUrl.includes('/system-login');
+
+    if (status === 401 && !isAuthEndpoint) {
+      const isSystemAdminArea = typeof window !== 'undefined' && window.location.pathname.startsWith('/system-admin');
+
+      // 1. Nếu là thiết bị đáng tin cậy có lưu bizpos_device_token -> tự động khôi phục token ngầm và gọi lại API
+      if (!isSystemAdminArea && errCode !== 'ACCOUNT_DISABLED' && !error.config?._retriedDeviceSession) {
+        const savedDeviceToken = typeof window !== 'undefined' ? localStorage.getItem('bizpos_device_token') : null;
+        if (savedDeviceToken) {
+          try {
+            if (!deviceSessionRefreshPromise) {
+              deviceSessionRefreshPromise = api
+                .post('/auth/device-session', { deviceToken: savedDeviceToken }, { hideErrorToast: true })
+                .then((r) => r.data)
+                .finally(() => {
+                  deviceSessionRefreshPromise = null;
+                });
+            }
+            const refreshed = await deviceSessionRefreshPromise;
+            if (refreshed?.token) {
+              localStorage.setItem('token', refreshed.token);
+              if (refreshed.user) {
+                localStorage.setItem('user', JSON.stringify(refreshed.user));
+              }
+              if (refreshed.tenant?.subdomain) {
+                localStorage.setItem('tenant_subdomain', refreshed.tenant.subdomain);
+              }
+              error.config._retriedDeviceSession = true;
+              error.config.headers = error.config.headers || {};
+              error.config.headers.Authorization = `Bearer ${refreshed.token}`;
+              return api(error.config);
+            }
+          } catch (refreshErr) {
+            // Không tự động xóa token hay đá ra trang login
+          }
+        }
       }
+
+      // 2. Tạm tắt tính năng tự động out account:
+      // Chỉ đăng xuất bắt buộc khi tài khoản bị Admin chủ động khóa hoặc xóa (ACCOUNT_DISABLED).
+      if (errCode === 'ACCOUNT_DISABLED') {
+        if (isSystemAdminArea) {
+          localStorage.removeItem('super_admin_token');
+          localStorage.removeItem('super_admin_user');
+          window.location.href = '/system-admin/login';
+        } else {
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          window.location.href = '/login';
+        }
+      }
+
       return Promise.reject(error);
     }
 
@@ -1522,6 +1614,7 @@ export const authAPI = {
   login: (data) => api.post('/auth/login', data).then(r => r.data),
   verifyOtp: (data) => api.post('/auth/verify-otp', data).then(r => r.data),
   resendOtp: (data) => api.post('/auth/resend-otp', data).then(r => r.data),
+  restoreDeviceSession: (data) => api.post('/auth/device-session', data, { hideErrorToast: true }).then(r => r.data),
   getDevices: () => api.get('/auth/devices').then(r => r.data),
   revokeDevice: (id) => api.delete(`/auth/devices/${id}`).then(r => r.data),
   getMe: () => api.get('/auth/me').then(r => r.data),

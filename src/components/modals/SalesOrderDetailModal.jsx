@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Printer, ExternalLink } from 'lucide-react';
+import { X, Printer, ExternalLink, RotateCcw } from 'lucide-react';
 import Button from '../ui/Button';
 import { useNavigate } from 'react-router-dom';
 import { orderAPI } from '../../services/api';
@@ -83,6 +83,21 @@ export default function SalesOrderDetailModal({ open, onClose, data, partnerName
       }
     });
     onClose();
+  };
+
+  const handleReturnOrder = () => {
+    const st = String(currentOrder.status || '').toLowerCase();
+    if (st === 'cancelled') {
+      toast.error('Không thể trả hàng cho hóa đơn đã hủy');
+      return;
+    }
+    const realId = typeof currentOrder.id === 'string'
+      ? (parseInt(currentOrder.id.split('-')[0], 10) || currentOrder.id)
+      : (currentOrder.id || code);
+    onClose();
+    navigate(`/returns/new/${encodeURIComponent(realId)}`, {
+      state: { preloadedOrder: currentOrder },
+    });
   };
 
   const handlePrint = async () => {
@@ -401,7 +416,17 @@ export default function SalesOrderDetailModal({ open, onClose, data, partnerName
               </button>
             )}
           </div>
-          <div className="grid grid-cols-3 sm:flex gap-2 sm:gap-3">
+          <div className="grid grid-cols-2 sm:flex gap-2 sm:gap-3">
+            {currentOrder.status !== 'CANCELLED' && currentOrder.status !== 'cancelled' && (
+              <Button
+                variant="secondary"
+                className="flex items-center justify-center gap-1.5 font-bold shadow-xs text-xs sm:text-sm py-2 px-3 sm:px-4 cursor-pointer"
+                onClick={handleReturnOrder}
+              >
+                <RotateCcw size={15} className="text-amber-600 shrink-0" />
+                <span className="whitespace-nowrap">Trả hàng</span>
+              </Button>
+            )}
             <Button 
               variant="secondary" 
               className="flex items-center justify-center gap-1.5 font-bold shadow-xs text-xs sm:text-sm py-2 px-3 sm:px-4 cursor-pointer" 

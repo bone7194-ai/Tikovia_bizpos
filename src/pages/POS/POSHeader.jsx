@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { usePOS } from './POSContext';
-import { Search, Plus, X, Menu, User, LogOut, ScanBarcode, ArrowLeftRight, ChevronDown, Lock, Undo2, RotateCcw, Printer } from 'lucide-react';
+import { Search, Plus, X, Menu, User, LogOut, ScanBarcode, ArrowLeftRight, ChevronDown, Lock, Undo2, RotateCcw, Printer, LayoutDashboard, FileText } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useNavigate } from 'react-router-dom';
 import ProductModal from '../Products/ProductModal';
@@ -9,11 +9,23 @@ export default function POSHeader() {
   const { invoices, activeTabId, addTab, removeTab, switchTab, addToCart, addProduct, products } = usePOS();
   const [searchTerm, setSearchTerm] = useState('');
   const [suggestions, setSuggestions] = useState([]);
+  const [showPosMenu, setShowPosMenu] = useState(false);
+  const posMenuRef = useRef(null);
   
   const user = useAppStore(s => s.user);
   const logout = useAppStore(s => s.logout);
   const navigate = useNavigate();
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (posMenuRef.current && !posMenuRef.current.contains(e.target)) {
+        setShowPosMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handleSearch = (e) => {
     const val = e.target.value;
@@ -178,7 +190,45 @@ export default function POSHeader() {
         <button className="pos-toolbar-btn" title="Làm mới"><RotateCcw size={18} /></button>
         <button className="pos-toolbar-btn" title="In hóa đơn"><Printer size={18} /></button>
         <span className="pos-user-display">{user?.fullName || 'Nhân viên'}</span>
-        <button className="pos-menu-btn" title="Menu" onClick={handleLogout}><Menu size={22} /></button>
+        <div ref={posMenuRef} style={{ position: 'relative' }}>
+          <button
+            className="pos-menu-btn"
+            title="Menu"
+            onClick={() => setShowPosMenu((prev) => !prev)}
+          >
+            <Menu size={22} />
+          </button>
+          {showPosMenu && (
+            <div className="absolute right-0 top-full mt-2 w-52 bg-white border border-gray-100 rounded-xl shadow-2xl py-1.5 z-[99999] text-left font-sans">
+              <div className="px-4 py-2 border-b border-gray-100">
+                <div className="text-[11px] text-gray-400 font-medium">Đang đăng nhập</div>
+                <div className="text-[13px] font-bold text-gray-800 truncate">{user?.fullName || 'Nhân viên'}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowPosMenu(false); navigate('/dashboard'); }}
+                className="w-full text-left px-4 py-2.5 text-[13px] text-gray-700 hover:bg-blue-50 hover:text-blue-600 transition-colors flex items-center gap-2.5 border-none bg-transparent cursor-pointer font-semibold"
+              >
+                <LayoutDashboard size={16} /> Quản lý cửa hàng
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowPosMenu(false); navigate('/invoices'); }}
+                className="w-full text-left px-4 py-2.5 text-[13px] text-gray-700 hover:bg-blue-50 hover:text-blue-600 transition-colors flex items-center gap-2.5 border-none bg-transparent cursor-pointer font-semibold"
+              >
+                <FileText size={16} /> Danh sách hóa đơn
+              </button>
+              <div className="my-1 border-t border-gray-100" />
+              <button
+                type="button"
+                onClick={() => { setShowPosMenu(false); handleLogout(); }}
+                className="w-full text-left px-4 py-2.5 text-[13px] text-red-600 hover:bg-red-50 hover:text-red-700 transition-colors flex items-center gap-2.5 border-none bg-transparent cursor-pointer font-semibold"
+              >
+                <LogOut size={16} /> Đăng xuất
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {isProductModalOpen && (

@@ -68,6 +68,25 @@ export default function LoginPage() {
       return;
     }
 
+    // Auto-restore session if this browser is already a Trusted Device (unless user explicitly clicked Logout)
+    const savedDeviceToken = getDeviceToken();
+    const isManualLogout = sessionStorage.getItem('manual_logout') === '1';
+    if (!localStorage.getItem('token') && savedDeviceToken && !isManualLogout) {
+      authAPI
+        .restoreDeviceSession({ deviceToken: savedDeviceToken })
+        .then((res) => {
+          if (res?.token) {
+            if (res.tenant?.subdomain) {
+              localStorage.setItem('tenant_subdomain', res.tenant.subdomain);
+            }
+            localStorage.setItem('token', res.token);
+            if (res.user) setUser(res.user);
+            navigate('/dashboard', { replace: true });
+          }
+        })
+        .catch(() => {});
+    }
+
     const checkTenant = async () => {
       try {
         const res = await api.get('/auth/tenant', { hideErrorToast: true });
@@ -279,7 +298,7 @@ export default function LoginPage() {
         }
         localStorage.setItem('token', res.token);
         setUser(res.user);
-        toast.success(trustDevice ? 'Xác thực thành công! Thiết bị đã được tin cậy trong 30 ngày.' : 'Xác thực thành công!');
+        toast.success(trustDevice ? 'Xác thực thành công! Thiết bị đã được tin cậy & duy trì đăng nhập.' : 'Xác thực thành công!');
         if (targetDestination === 'pos') {
           navigate('/pos');
         } else {
@@ -423,7 +442,7 @@ export default function LoginPage() {
                   </div>
                 </div>
 
-                {/* 30-Day Trust Device Checkbox */}
+                {/* Trust Device Checkbox */}
                 <div className="mb-6 bg-gray-50 p-3.5 rounded-xl border border-gray-200/80 dark:bg-gray-800/60 dark:border-gray-700">
                   <label className="flex items-start gap-2.5 cursor-pointer text-[13px] text-gray-700 select-none dark:text-gray-300">
                     <input
@@ -434,10 +453,10 @@ export default function LoginPage() {
                     />
                     <div className="flex flex-col">
                       <span className="font-bold text-gray-800 dark:text-gray-200">
-                        Tin cậy thiết bị này trong 30 ngày
+                        Tin cậy thiết bị này & duy trì đăng nhập
                       </span>
                       <span className="text-[11px] text-gray-500 mt-0.5 leading-snug dark:text-gray-400">
-                        Không yêu cầu nhập lại mã OTP trên trình duyệt này trong vòng 30 ngày tiếp theo.
+                        Không tự động đăng xuất và không yêu cầu nhập lại mã OTP trên trình duyệt này.
                       </span>
                     </div>
                   </label>

@@ -122,8 +122,12 @@ export default function OrderDetail({ order, onReload, onClose, colSpan = 11, as
   };
 
   const handleReturn = async () => {
-    if (o.status === 'cancelled') return toast.error('Không thể trả hàng');
-    navigate(`/returns/new/${o.id}`);
+    const st = String(o.status || '').toLowerCase();
+    if (st === 'cancelled') return toast.error('Không thể trả hàng cho hóa đơn đã hủy');
+    const targetOrderKey = o.id || o.order_code || o.code;
+    navigate(`/returns/new/${encodeURIComponent(targetOrderKey)}`, {
+      state: { preloadedOrder: o },
+    });
   };
 
   const handlePrint = () => {

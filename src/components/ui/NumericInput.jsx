@@ -23,6 +23,10 @@ const NumericInput = forwardRef(({
       }
       return str;
     } else {
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val)) return '';
+        return new Intl.NumberFormat('vi-VN').format(Math.round(val));
+      }
       const numericStr = String(val).replace(/\D/g, '');
       if (!numericStr) return '';
       return new Intl.NumberFormat('vi-VN').format(Number(numericStr));
@@ -32,6 +36,10 @@ const NumericInput = forwardRef(({
   const getRawValue = (val) => {
     if (val === undefined || val === null || val === '') return '';
     if (allowDecimal) return String(val);
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) return '';
+      return String(Math.round(val));
+    }
     const numericStr = String(val).replace(/\D/g, '');
     return numericStr ? String(Number(numericStr)) : '';
   };
