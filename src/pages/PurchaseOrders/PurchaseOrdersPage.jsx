@@ -11,6 +11,7 @@ import {
 import PurchaseOrderModal from './PurchaseOrderModal';
 import Pagination from '../../components/common/Pagination';
 import { getRangeByCreatedLabel, inDateRange, buildCustomRange, formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
+import { loadExportCSV } from '../../utils/dynamicImport';
 import AdvancedFilter from './components/AdvancedFilter';
 import PurchaseOrderDetail from './components/PurchaseOrderDetail';
 
@@ -387,10 +388,15 @@ export default function PurchaseOrdersPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
-    const { exportCSV } = await import('../../utils/exportCSV');
-    exportCSV('phieu_nhap_hang', ['Mã nhập hàng', 'Thời gian', 'Mã NCC', 'Nhà cung cấp', 'Cần trả NCC', 'Đã trả NCC', 'Trạng thái'],
-      dataToExport.map(o => [o.po_code, o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '', o.supplier_code, o.supplier_name, o.total, o.paid_amount, PAY_LABEL[o.payment_status] || o.payment_status])
-    );
+    try {
+      const { exportCSV } = await loadExportCSV();
+      exportCSV('phieu_nhap_hang', ['Mã nhập hàng', 'Thời gian', 'Mã NCC', 'Nhà cung cấp', 'Cần trả NCC', 'Đã trả NCC', 'Trạng thái'],
+        dataToExport.map(o => [o.po_code, o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '', o.supplier_code, o.supplier_name, o.total, o.paid_amount, PAY_LABEL[o.payment_status] || o.payment_status])
+      );
+    } catch (err) {
+      console.error('Lỗi xuất file nhập hàng:', err);
+      toast.error('Có lỗi xảy ra khi xuất file, vui lòng thử lại');
+    }
   };
 
   const toggleStatusFilter = (st) => {

@@ -17,6 +17,7 @@ import {
   buildCustomRange,
   formatWorkingHoursDateTime,
 } from '../../utils/dateFilterUtils';
+import { loadExportCSV, loadXlsx } from '../../utils/dynamicImport';
 
 const fmt = n => new Intl.NumberFormat('vi-VN').format(Number(n || 0));
 
@@ -123,7 +124,7 @@ export default function OrdersPage() {
     if (!file) return;
 
     try {
-      const XLSX = await import('xlsx');
+      const XLSX = await loadXlsx();
       const reader = new FileReader();
       reader.onload = (event) => {
         try {
@@ -272,7 +273,7 @@ export default function OrdersPage() {
 
   const handleDownloadSample = async () => {
     try {
-      const XLSX = await import('xlsx');
+      const XLSX = await loadXlsx();
       const wb = XLSX.utils.book_new();
       const headers = [
         'Mã hóa đơn', 'Mã KH', 'Tên khách hàng', 
@@ -308,8 +309,31 @@ export default function OrdersPage() {
 
   const columnMenuRef = useRef(null);
   const searchPanelRef = useRef(null);
+  const ordersRef = useRef(orders);
+  const isReloadingRef = useRef(false);
+  const pendingReloadRef = useRef(null);
+  const hasFullLoadedRef = useRef(false);
+  const lastFullFetchAtRef = useRef(0);
+  const lastTotalOrdersRef = useRef(null);
 
-  const reload = useCallback(async (showSpinner = false) => {
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
+
+  const reload = useCallback(async (showSpinner = false, options = {}) => {
+    const { isRealtime = false, forceFull = false } = options || {};
+
+    // Coalesce overlapping reloads so bursts of socket events never stack duplicate limit=50000 queries
+    if (isReloadingRef.current) {
+      pendingReloadRef.current = {
+        showSpinner: Boolean(pendingReloadRef.current?.showSpinner || showSpinner),
+        isRealtime: Boolean(pendingReloadRef.current ? (pendingReloadRef.current.isRealtime && isRealtime) : isRealtime),
+        forceFull: Boolean(pendingReloadRef.current?.forceFull || forceFull),
+      };
+      return;
+    }
+
+    isReloadingRef.current = true;
     let hasLoadedCache = false;
 
     // 1. Instant Cache Load from Memory / localStorage / sessionStorage (0ms response on new tab!)
@@ -340,31 +364,75 @@ export default function OrdersPage() {
       // Step A: Fast tier fetch (top 500) for instant UI responsiveness
       const rFast = await orderAPI.getAll({ page: 1, limit: 500 });
       const fastList = Array.isArray(rFast) ? rFast : (rFast?.data || []);
-      if (fastList.length > 0) {
-        setOrders(fastList);
-        setIsLoading(false); // Stop skeleton spinner immediately!
-        window.__tikovia_orders_cache = fastList;
-      }
+      const serverTotal = typeof rFast?.total === 'number' ? rFast.total : fastList.length;
+      const fastIsComplete = fastList.length < 500 || fastList.length >= serverTotal;
 
-      // Step B: Background fetch full dataset (up to 50,000 for 2026)
-      const rFull = await orderAPI.getAll({ page: 1, limit: 50000 });
-      const fullList = Array.isArray(rFull) ? rFull : (rFull?.data || []);
-      if (fullList.length > 0) {
-        window.__tikovia_orders_cache = fullList;
-        setOrders(fullList);
+      if (fastIsComplete) {
+        window.__tikovia_orders_cache = fastList;
+        setOrders(fastList);
+        setIsLoading(false);
+        hasFullLoadedRef.current = true;
+        lastFullFetchAtRef.current = Date.now();
+        lastTotalOrdersRef.current = serverTotal;
+      } else {
+        // Merge newest 500 into existing cache/state so older orders stay intact while new/edited orders update immediately
+        const prevList = (Array.isArray(window.__tikovia_orders_cache) && window.__tikovia_orders_cache.length > 0)
+          ? window.__tikovia_orders_cache
+          : (Array.isArray(ordersRef.current) ? ordersRef.current : []);
+        const hadOlderOrders = prevList.length > fastList.length;
+        if (hadOlderOrders) {
+          const fastIds = new Set(fastList.map((o) => o.id));
+          const getTs = (o) => new Date(o?.createdAt || o?.created_at || 0).getTime() || 0;
+          const oldestFastTs = fastList.reduce((min, o) => Math.min(min, getTs(o)), Infinity);
+          const olderOrders = prevList.filter((o) => !fastIds.has(o.id) && getTs(o) < oldestFastTs);
+          const merged = [...fastList, ...olderOrders];
+          window.__tikovia_orders_cache = merged;
+          setOrders(merged);
+        } else if (fastList.length > 0) {
+          window.__tikovia_orders_cache = fastList;
+          setOrders(fastList);
+        }
+        setIsLoading(false);
+
+        const prevTotal = lastTotalOrdersRef.current;
+        const deletedDetected = prevTotal !== null && serverTotal < prevTotal;
+        const staleFullCache = Date.now() - lastFullFetchAtRef.current > 60000;
+        const shouldFetchFull = !hasFullLoadedRef.current || !hadOlderOrders || forceFull || !isRealtime || deletedDetected || staleFullCache;
+
+        if (shouldFetchFull) {
+          // Step B: Background fetch full dataset (up to 50,000 for 2026)
+          const rFull = await orderAPI.getAll({ page: 1, limit: 50000 });
+          const fullList = Array.isArray(rFull) ? rFull : (rFull?.data || []);
+          if (fullList.length > 0) {
+            window.__tikovia_orders_cache = fullList;
+            setOrders(fullList);
+            hasFullLoadedRef.current = true;
+            lastFullFetchAtRef.current = Date.now();
+            lastTotalOrdersRef.current = typeof rFull?.total === 'number' ? rFull.total : fullList.length;
+          }
+        } else {
+          lastTotalOrdersRef.current = serverTotal;
+        }
       }
     } catch (err) {
       console.warn('Silent order reload error:', err);
     } finally {
       setIsLoading(false);
+      isReloadingRef.current = false;
+      const queued = pendingReloadRef.current;
+      if (queued) {
+        pendingReloadRef.current = null;
+        reload(queued.showSpinner, { isRealtime: queued.isRealtime, forceFull: queued.forceFull });
+      }
     }
   }, []);
 
-  useEffect(() => { 
+  useEffect(() => {
     reload();
     const handleDataChanged = (e) => {
-      if (!e.detail || e.detail.type === 'order' || e.detail.type === 'general') {
-        reload();
+      const type = e.detail?.type;
+      if (!type || type === 'order' || type === 'return' || type === 'general') {
+        reload(false, { isRealtime: true, forceFull: type === 'return' || type === 'general' });
       }
     };
     window.addEventListener('app:data-changed', handleDataChanged);
@@ -621,13 +689,21 @@ export default function OrdersPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
+    let exportCSV;
     try {
-      const { exportCSV } = await import('../../utils/exportCSV');
+      ({ exportCSV } = await loadExportCSV());
+    } catch (err) {
+      console.error('Lỗi tải thư viện xuất CSV:', err);
+      toast.error('Không thể tải thư viện xuất CSV, vui lòng tải lại trang (Ctrl+F5)');
+      return;
+    }
+    try {
       exportCSV('hoa_don', ['Mã hóa đơn', 'Thời gian', 'Khách hàng', 'Tổng tiền', 'Giảm giá', 'Khách trả'],
         dataToExport.map(o => [o.order_code, o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '', o.customer_name || 'Khách lẻ', o.total || 0, o.discount_amount || 0, o.paid_amount || 0])
       );
     } catch (err) {
-      toast.error('Không thể tải thư viện xuất CSV');
+      console.error('Lỗi tạo file xuất hóa đơn:', err);
+      toast.error('Có lỗi xảy ra khi xuất file');
     }
   };
 

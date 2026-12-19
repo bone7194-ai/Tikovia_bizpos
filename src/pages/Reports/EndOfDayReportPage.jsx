@@ -4,6 +4,7 @@ import PortalPopover from '../../components/ui/PortalPopover';
 import SalesOrderDetailModal from '../../components/modals/SalesOrderDetailModal';
 import SalesReturnDetailModal from '../../components/modals/SalesReturnDetailModal';
 import toast from 'react-hot-toast';
+import { loadXlsx } from '../../utils/dynamicImport';
 import { 
   Download, Printer, RotateCcw, ZoomIn, ZoomOut, Maximize2, 
   ChevronDown, Search, ArrowLeft, ArrowRight, Clock, Calendar,
@@ -696,7 +697,7 @@ export default function EndOfDayReportPage() {
   };
 
   const handleExportExcel = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const todayStr = new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     const dateRangeStr = getFormattedDateRange();
 

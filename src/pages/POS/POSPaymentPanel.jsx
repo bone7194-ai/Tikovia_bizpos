@@ -1,14 +1,15 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { usePOS, getLocalDateString, getLocalTimeString } from './POSContext';
 import { Search, User, X, CheckCircle, ChevronLeft, Pin, ChevronDown, Plus, ExternalLink } from 'lucide-react';
 import api, { customerAPI, orderAPI } from '../../services/api';
 import toast from 'react-hot-toast';
 import { printHTML } from '../../utils/exportUtils';
+import { normalizeVi } from '../../utils/vietnamese';
 import { useNavigate } from 'react-router-dom';
 import CustomerModal from '../Customers/CustomerModal';
 
 export default function POSPaymentPanel({ forceShow = false }) {
-  const { currentInvoice, updateCurrentInvoice, togglePaymentMode, clearCurrentInvoice, saleMode, removeTab, activeTabId } = usePOS();
+  const { currentInvoice, updateCurrentInvoice, togglePaymentMode, clearCurrentInvoice, saleMode, removeTab, activeTabId, customers = [], refreshCustomers } = usePOS();
   const navigate = useNavigate();
   
   const [customerSearch, setCustomerSearch] = useState('');
@@ -18,6 +19,14 @@ export default function POSPaymentPanel({ forceShow = false }) {
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [overpayMode, setOverpayMode] = useState('change');
+  const searchTimerRef = useRef(null);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    };
+  }, []);
   
   const isEditMode = !!(currentInvoice?._editOrderId);
   
@@ -50,20 +59,74 @@ export default function POSPaymentPanel({ forceShow = false }) {
   const isDebt = changeAmount < 0;
   const oldDebt = customer ? Number(customer.totalDebt || customer.debt || 0) : 0;
 
-  const handleCustomerSearch = async (e) => {
+  const handleCustomerSearch = (e) => {
     const val = e.target.value;
     setCustomerSearch(val);
-    
-    if (val.trim().length === 0) {
+
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    const seq = ++searchSeqRef.current;
+    const trimmed = val.trim();
+
+    if (trimmed.length === 0) {
       setCustomerSuggestions([]);
       return;
     }
 
-    try {
-      const data = await customerAPI.getAll({ search: val, limit: 10 });
-      setCustomerSuggestions(Array.isArray(data) ? data : (data.data || []));
-    } catch (err) {
-      console.error(err);
+    // 1. Instant 0ms local accent-insensitive search over preloaded customers
+    const sourceList = (Array.isArray(customers) && customers.length > 0)
+      ? customers
+      : (Array.isArray(window.__tikovia_customers_cache) ? window.__tikovia_customers_cache : []);
+
+    const qNorm = normalizeVi(trimmed);
+    let localMatches = [];
+    if (sourceList.length > 0 && qNorm) {
+      const scored = [];
+      for (let i = 0; i < sourceList.length; i++) {
+        const c = sourceList[i];
+        const nameNorm = normalizeVi(c.name);
+        const codeNorm = normalizeVi(c.code);
+        const phoneNorm = normalizeVi(c.phone);
+        const addrNorm = normalizeVi(c.address);
+        const noteNorm = normalizeVi(c.note);
+
+        let rank = -1;
+        if (codeNorm === qNorm || phoneNorm === qNorm || nameNorm === qNorm) rank = 0;
+        else if (nameNorm.startsWith(qNorm) || phoneNorm.startsWith(qNorm) || codeNorm.startsWith(qNorm)) rank = 1;
+        else if (nameNorm.includes(qNorm) || phoneNorm.includes(qNorm) || codeNorm.includes(qNorm)) rank = 2;
+        else if (addrNorm.includes(qNorm) || noteNorm.includes(qNorm)) rank = 3;
+
+        if (rank !== -1) scored.push({ c, rank });
+      }
+      scored.sort((a, b) => a.rank - b.rank);
+      localMatches = scored.slice(0, 10).map((s) => s.c);
+      setCustomerSuggestions(localMatches);
+    }
+
+    // 2. Debounced server fallback ONLY if local cache isn't loaded yet or returned fewer than 10 matches
+    if (sourceList.length === 0 || localMatches.length < 10) {
+      searchTimerRef.current = setTimeout(async () => {
+        try {
+          const data = await customerAPI.getAll({ search: trimmed, limit: 10 });
+          if (seq !== searchSeqRef.current) return; // Ignore stale response (fixes Telex race condition)
+          const serverList = Array.isArray(data) ? data : (data?.data || []);
+          if (serverList.length === 0 && localMatches.length > 0) return;
+
+          const seen = new Set(localMatches.map((c) => c.id));
+          const merged = [...localMatches];
+          for (const item of serverList) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          setCustomerSuggestions(merged.slice(0, 10));
+        } catch (err) {
+          console.error(err);
+        }
+      }, 250);
     }
   };
 
@@ -591,6 +654,7 @@ export default function POSPaymentPanel({ forceShow = false }) {
             if (newCustomer) {
               updateCurrentInvoice({ customer: newCustomer });
             }
+            refreshCustomers?.();
           }}
         />
       )}

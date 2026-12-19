@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 // Dynamic imports will be used for exportCSV to speed up route loading
 import { copyToClipboard, printHTML } from '../../utils/exportUtils';
+import { loadExportCSV } from '../../utils/dynamicImport';
 import Pagination from '../../components/common/Pagination';
 import { inDateRange, getRangeByCreatedLabel, buildCustomRange, formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
 
@@ -498,19 +499,24 @@ export default function ReturnsPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
-    const { exportCSV } = await import('../../utils/exportCSV');
-    exportCSV('tra_hang', ['Mã trả hàng', 'Thời gian', 'Mã KH', 'Khách hàng', 'Tổng tiền hàng', 'Cần trả khách', 'Đã trả khách', 'Trạng thái'],
-      dataToExport.map(o => [
-        o.code,
-        o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '',
-        o.customer_code || '---',
-        o.customer_name || 'Khách lẻ',
-        o.total || 0,
-        o.must_pay_customer || 0,
-        o.paid_customer || 0,
-        STATUS_LABEL[o.status] || o.status
-      ])
-    );
+    try {
+      const { exportCSV } = await loadExportCSV();
+      exportCSV('tra_hang', ['Mã trả hàng', 'Thời gian', 'Mã KH', 'Khách hàng', 'Tổng tiền hàng', 'Cần trả khách', 'Đã trả khách', 'Trạng thái'],
+        dataToExport.map(o => [
+          o.code,
+          o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '',
+          o.customer_code || '---',
+          o.customer_name || 'Khách lẻ',
+          o.total || 0,
+          o.must_pay_customer || 0,
+          o.paid_customer || 0,
+          STATUS_LABEL[o.status] || o.status
+        ])
+      );
+    } catch (err) {
+      console.error('Lỗi xuất file trả hàng:', err);
+      toast.error('Có lỗi xảy ra khi xuất file, vui lòng thử lại');
+    }
   };
 
   const toggleSelectAll = () => {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { reportAPI, orderAPI, returnAPI, customerAPI, productAPI, purchaseOrderAPI, loadInitialCache } from '../../services/api';
 import toast from 'react-hot-toast';
+import { loadXlsx } from '../../utils/dynamicImport';
 import { 
   FileSpreadsheet, RotateCcw, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   ArrowLeft, ArrowRight, Printer, ZoomIn, ZoomOut, Maximize2, ExternalLink,
@@ -471,7 +472,7 @@ export default function CustomersReportPage() {
   };
 
   const handleExportExcel = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const todayStr = new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     
     let reportTitle = "Báo cáo bán hàng theo khách hàng";

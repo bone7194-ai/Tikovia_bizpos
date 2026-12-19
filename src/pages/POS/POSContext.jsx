@@ -1,7 +1,7 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { api, productAPI, customerAPI } from '../../services/api';
+import { api, productAPI, customerAPI, loadInitialCache } from '../../services/api';
 
 const POSContext = createContext();
 
@@ -30,7 +30,17 @@ export function POSProvider({ children }) {
   // State for products and customers
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [customers, setCustomers] = useState(() => {
+    if (typeof window !== 'undefined' && Array.isArray(window.__tikovia_customers_cache) && window.__tikovia_customers_cache.length > 0) {
+      return window.__tikovia_customers_cache;
+    }
+    const init = loadInitialCache('customers', []);
+    return Array.isArray(init) ? init : (init?.data || []);
+  });
   const [loading, setLoading] = useState(true);
+  const isFetchingProductsRef = useRef(false);
+  const isFetchingCustomersRef = useRef(false);
+  const dataChangedTimerRef = useRef(null);
 
   // Invoices (Tabs) state
   const [invoices, setInvoices] = useState([
@@ -52,8 +62,10 @@ export function POSProvider({ children }) {
 
   const currentInvoice = invoices.find(inv => inv.id === activeTabId);
 
-  // Fetch initial data
+  // Fetch initial products/categories
   const loadData = useCallback(async () => {
+    if (isFetchingProductsRef.current) return;
+    isFetchingProductsRef.current = true;
     try {
       const [prodRes, catRes] = await Promise.all([
         productAPI.getAll().catch(() => []),
@@ -67,15 +79,50 @@ export function POSProvider({ children }) {
       toast.error('Lỗi tải dữ liệu: ' + err.message);
     } finally {
       setLoading(false);
+      isFetchingProductsRef.current = false;
+    }
+  }, []);
+
+  // Preload customers in background for instant 0ms accent-insensitive POS customer search
+  const loadCustomers = useCallback(async () => {
+    if (isFetchingCustomersRef.current) return;
+    isFetchingCustomersRef.current = true;
+    try {
+      const res = await customerAPI.getAll({ limit: 10000 });
+      const custList = Array.isArray(res) ? res : (res?.data || []);
+      if (custList.length > 0 || !window.__tikovia_customers_cache) {
+        setCustomers(custList);
+        if (custList.length > 0) {
+          window.__tikovia_customers_cache = custList;
+        }
+      }
+    } catch (err) {
+      console.warn('POS preload customers warning:', err);
+    } finally {
+      isFetchingCustomersRef.current = false;
     }
   }, []);
 
   useEffect(() => {
     loadData();
-    const handleDataChanged = () => loadData();
+    loadCustomers();
+    const handleDataChanged = (e) => {
+      const type = e.detail?.type;
+      const needProducts = !type || ['product', 'order', 'return', 'purchase_order', 'purchase_return', 'general'].includes(type);
+      const needCustomers = !type || ['customer', 'customer-deleted', 'order', 'return', 'cashbook', 'general'].includes(type);
+
+      if (dataChangedTimerRef.current) clearTimeout(dataChangedTimerRef.current);
+      dataChangedTimerRef.current = setTimeout(() => {
+        if (needProducts) loadData();
+        if (needCustomers) loadCustomers();
+      }, 400);
+    };
     window.addEventListener('app:data-changed', handleDataChanged);
-    return () => window.removeEventListener('app:data-changed', handleDataChanged);
-  }, [loadData]);
+    return () => {
+      window.removeEventListener('app:data-changed', handleDataChanged);
+      if (dataChangedTimerRef.current) clearTimeout(dataChangedTimerRef.current);
+    };
+  }, [loadData, loadCustomers]);
 
   // Handle editOrder or copyOrder from navigation state or URL query params
   useEffect(() => {
@@ -447,6 +494,8 @@ export function POSProvider({ children }) {
       loading,
       products,
       categories,
+      customers,
+      refreshCustomers: loadCustomers,
       invoices,
       activeTabId,
       currentInvoice,

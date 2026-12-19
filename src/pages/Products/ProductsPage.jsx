@@ -12,6 +12,7 @@ import FilterSidebar from './FilterSidebar';
 import ProductModal from './ProductModal';
 import Pagination from '../../components/common/Pagination';
 import { copyToClipboard, printHTML } from '../../utils/exportUtils';
+import { loadExportCSV, loadXlsx } from '../../utils/dynamicImport';
 import {
   parseFlexibleDate,
   getRangeByCreatedLabel,
@@ -99,7 +100,7 @@ export default function ProductsPage() {
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
-        const XLSX = await import('xlsx');
+        const XLSX = await loadXlsx();
         const data = new Uint8Array(event.target.result);
         const wb = XLSX.read(data, { type: 'array' });
         const ws = wb.Sheets[wb.SheetNames[0]];
@@ -220,22 +221,27 @@ export default function ProductsPage() {
   };
 
   const handleDownloadSample = async () => {
-    const XLSX = await import('xlsx');
-    const wb = XLSX.utils.book_new();
-    const headers = [
-      'Loại hàng', 'Nhóm hàng(3 Cấp)', 'Mã hàng', 'Tên hàng', 'Thương hiệu', 'Giá bán', 'Giá vốn', 'Tồn kho', 'Tồn nhỏ nhất', 'Tồn lớn nhất', 'ĐVT', 'Mô tả', 'Mẫu ghi chú', 'Vị trí'
-    ];
-    const sampleData = [
-      headers,
-      ['Hàng hóa', 'Kẹo bánh', 'HH000026', 'Kẹo Doublemint', 'Doublemint', 10000, 8000, 5, 0, 50, 'Hộp', 'Kẹo thơm miệng', 'Hàng nhập khẩu', 'Dãy 1'],
-      ['Hàng hóa', 'Mỹ phẩm', 'HH000023', 'Sữa tắm Falmolive', 'Colgate', 45000, 35000, 20, 5, 100, 'Lọ', 'Sữa tắm dưỡng da', 'Hàng mới về', 'Dãy 2|Kệ 3'],
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(sampleData);
-    ws['!cols'] = [
-      { wch: 12 }, { wch: 18 }, { wch: 15 }, { wch: 25 }, { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 20 }, { wch: 20 }, { wch: 15 }
-    ];
-    XLSX.utils.book_append_sheet(wb, ws, 'ProductsTemplate');
-    XLSX.writeFile(wb, 'MauFileSanPham.xlsx');
+    try {
+      const XLSX = await loadXlsx();
+      const wb = XLSX.utils.book_new();
+      const headers = [
+        'Loại hàng', 'Nhóm hàng(3 Cấp)', 'Mã hàng', 'Tên hàng', 'Thương hiệu', 'Giá bán', 'Giá vốn', 'Tồn kho', 'Tồn nhỏ nhất', 'Tồn lớn nhất', 'ĐVT', 'Mô tả', 'Mẫu ghi chú', 'Vị trí'
+      ];
+      const sampleData = [
+        headers,
+        ['Hàng hóa', 'Kẹo bánh', 'HH000026', 'Kẹo Doublemint', 'Doublemint', 10000, 8000, 5, 0, 50, 'Hộp', 'Kẹo thơm miệng', 'Hàng nhập khẩu', 'Dãy 1'],
+        ['Hàng hóa', 'Mỹ phẩm', 'HH000023', 'Sữa tắm Falmolive', 'Colgate', 45000, 35000, 20, 5, 100, 'Lọ', 'Sữa tắm dưỡng da', 'Hàng mới về', 'Dãy 2|Kệ 3'],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(sampleData);
+      ws['!cols'] = [
+        { wch: 12 }, { wch: 18 }, { wch: 15 }, { wch: 25 }, { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 20 }, { wch: 20 }, { wch: 15 }
+      ];
+      XLSX.utils.book_append_sheet(wb, ws, 'ProductsTemplate');
+      XLSX.writeFile(wb, 'MauFileSanPham.xlsx');
+    } catch (err) {
+      console.error('Lỗi tải file mẫu sản phẩm:', err);
+      toast.error('Không thể tải thư viện xử lý Excel');
+    }
   };
 
   const [visibleColumns, setVisibleColumns] = useState(
@@ -804,7 +810,7 @@ export default function ProductsPage() {
                 Đã chọn {selected.size}
                 <button onClick={() => setSelected(new Set())} className="text-gray-400 hover:text-red-500 cursor-pointer bg-transparent border-none p-0.5 transition-colors"><X size={14} /></button>
               </span>
-              <Button variant="secondary" onClick={async () => { const { exportProducts } = await import('../../utils/exportCSV'); exportProducts(filtered.filter(p => selected.has(p.id))); }} className="flex items-center gap-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold py-1.5 px-3 rounded-lg shadow-sm text-xs">
+              <Button variant="secondary" onClick={async () => { try { const { exportProducts } = await loadExportCSV(); exportProducts(filtered.filter(p => selected.has(p.id))); } catch (err) { console.error(err); toast.error('Có lỗi xảy ra khi xuất file'); } }} className="flex items-center gap-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold py-1.5 px-3 rounded-lg shadow-sm text-xs">
                 <Download size={14} /> Xuất file
               </Button>
               <Button variant="secondary" onClick={() => { const skus = [...selected].map(id => filtered.find(p=>p.id===id)).filter(Boolean).map(p => `<div style="text-align:center;padding:15px;border:1px dashed #ccc;margin:5px;"><strong>${p.name}</strong><br/><span style="font-size:20px;font-weight:bold;">${p.sku||'N/A'}</span><br/>${new Intl.NumberFormat('vi-VN').format(p.sellPrice||0)} đ</div>`).join(''); printHTML(`<div style="display:flex;flex-wrap:wrap;">${skus}</div>`, 'In tem mã'); }} className="flex items-center gap-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold py-1.5 px-3 rounded-lg shadow-sm text-xs">
@@ -884,7 +890,7 @@ export default function ProductsPage() {
                   <Download size={14} /> Tải file mẫu
                 </Button>
 
-                <Button variant="secondary" onClick={async () => { const { exportProducts } = await import('../../utils/exportCSV'); exportProducts(filtered); }} className="flex items-center gap-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold py-1.5 px-2.5 sm:px-3 rounded-lg shadow-sm text-xs whitespace-nowrap cursor-pointer">
+                <Button variant="secondary" onClick={async () => { try { const { exportProducts } = await loadExportCSV(); exportProducts(filtered); } catch (err) { console.error(err); toast.error('Có lỗi xảy ra khi xuất file'); } }} className="flex items-center gap-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold py-1.5 px-2.5 sm:px-3 rounded-lg shadow-sm text-xs whitespace-nowrap cursor-pointer">
                   <Download size={14} /> Xuất file
                 </Button>
 

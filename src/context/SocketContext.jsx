@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import toast from 'react-hot-toast';
-import { notificationAPI, notifyDataChanged } from '../services/api';
+import { notificationAPI, notifyDataChanged, getLastLocalMutationAt } from '../services/api';
 import { useAppStore } from '../stores/appStore';
 
 const SocketContext = createContext(null);
@@ -62,6 +62,9 @@ export const SocketProvider = ({ children }) => {
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const orderUpdateCallbacks = useRef(new Set());
+  const orderSyncTimerRef = useRef(null);
+  const pendingOrderSyncRef = useRef(false);
+  const latestOrderPayloadRef = useRef(null);
 
   const user = useAppStore(s => s.user);
   const [token, setToken] = useState(localStorage.getItem('token'));
@@ -198,15 +201,53 @@ export const SocketProvider = ({ children }) => {
       );
     });
 
-    newSocket.on('order_updated', (data) => {
-      notifyDataChanged('order');
+    const flushOrderSync = () => {
+      if (orderSyncTimerRef.current) {
+        clearTimeout(orderSyncTimerRef.current);
+        orderSyncTimerRef.current = null;
+      }
+      pendingOrderSyncRef.current = false;
+      const payload = latestOrderPayloadRef.current;
+      latestOrderPayloadRef.current = null;
+
+      notifyDataChanged('order', { source: 'socket' });
       orderUpdateCallbacks.current.forEach(cb => {
         try {
-          cb(data);
+          cb(payload);
         } catch (e) {
           console.error('Lỗi khi kích hoạt callback cập nhật đơn hàng:', e);
         }
       });
+    };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && pendingOrderSyncRef.current) {
+        flushOrderSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    newSocket.on('order_updated', (data) => {
+      // Skip duplicate echo if this exact browser tab just mutated an order moments ago
+      if (Date.now() - getLastLocalMutationAt() < 1500) {
+        return;
+      }
+
+      latestOrderPayloadRef.current = data;
+
+      // Do not hammer backend from hidden/background tabs; sync immediately when user switches back
+      if (typeof document !== 'undefined' && document.hidden) {
+        pendingOrderSyncRef.current = true;
+        return;
+      }
+
+      // Coalesce bursts of concurrent orders during peak hours into a single clean refresh
+      if (orderSyncTimerRef.current) {
+        clearTimeout(orderSyncTimerRef.current);
+      }
+      orderSyncTimerRef.current = setTimeout(() => {
+        flushOrderSync();
+      }, 1000);
     });
 
     newSocket.on('connect_error', (err) => {
@@ -216,6 +257,11 @@ export const SocketProvider = ({ children }) => {
     setSocket(newSocket);
 
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (orderSyncTimerRef.current) {
+        clearTimeout(orderSyncTimerRef.current);
+        orderSyncTimerRef.current = null;
+      }
       newSocket.disconnect();
     };
   }, [token]);

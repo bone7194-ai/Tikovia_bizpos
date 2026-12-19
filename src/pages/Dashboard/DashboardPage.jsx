@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   Users, ShoppingCart, RotateCcw, Package, TrendingUp, TrendingDown, 
   Eye, EyeOff, Calendar, ChevronDown, Plus, AlertTriangle, ArrowUpRight, 
@@ -64,7 +64,16 @@ export default function DashboardPage() {
   const [purchaseOrdersList, setPurchaseOrdersList] = useState(() => loadInitialCache('purchase_orders:{"limit":2000}', []));
   const [customersList, setCustomersList] = useState(() => loadInitialCache('customers:{"limit":1000}', []));
 
-  const loadData = async () => {
+  const isLoadingRef = useRef(false);
+  const pendingReloadRef = useRef(false);
+  const reloadTimerRef = useRef(null);
+
+  const loadData = useCallback(async () => {
+    if (isLoadingRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    isLoadingRef.current = true;
     try {
       const [ordersRes, returnsRes, prodsRes, poRes, custsRes] = await Promise.all([
         orderAPI.getAll({ limit: 5000 }).catch(() => []),
@@ -89,17 +98,29 @@ export default function DashboardPage() {
     } catch (e) {
       console.warn("Dashboard sync warning:", e);
       setHasFullData(true);
+    } finally {
+      isLoadingRef.current = false;
+      if (pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        loadData();
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
     const handleDataChanged = () => {
-      loadData();
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = setTimeout(() => {
+        loadData();
+      }, 1500);
     };
     window.addEventListener('app:data-changed', handleDataChanged);
-    return () => window.removeEventListener('app:data-changed', handleDataChanged);
-  }, []);
+    return () => {
+      window.removeEventListener('app:data-changed', handleDataChanged);
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    };
+  }, [loadData]);
 
   // Purchase Cost Map (Moving Weighted Average)
   const purchaseCostMap = useMemo(() => {

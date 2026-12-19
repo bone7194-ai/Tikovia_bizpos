@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import { loadXlsx } from '../../utils/dynamicImport';
 import { 
   ArrowLeft, ArrowRight, Printer, ZoomIn, ZoomOut, Download, ChevronLeft, ChevronRight, 
   ChevronsLeft, ChevronsRight, RotateCcw, Maximize2, 
@@ -487,7 +488,7 @@ export default function FinancialReportPage() {
   };
 
   const handleExportExcel = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const todayStr = new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     const aoa = [
       [`Ngày lập: ${todayStr}`],

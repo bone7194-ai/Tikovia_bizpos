@@ -3,6 +3,7 @@ import {
   reportAPI, employeeAPI, orderAPI, returnAPI, productAPI, purchaseOrderAPI, loadInitialCache 
 } from '../../services/api';
 import toast from 'react-hot-toast';
+import { loadXlsx } from '../../utils/dynamicImport';
 import { 
   Download, Printer, RotateCcw, ZoomIn, ZoomOut, Maximize2, 
   ChevronDown, ChevronRight, FileSpreadsheet, Calendar, 
@@ -694,7 +695,7 @@ export default function SalesReportPage() {
   };
 
   const handleExportExcel = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const todayStr = new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     const dateRangeStr = getFormattedDateRange();
 

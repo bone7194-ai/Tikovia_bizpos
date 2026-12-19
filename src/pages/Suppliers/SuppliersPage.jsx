@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
+import { loadExportCSV, loadXlsxStyle } from '../../utils/dynamicImport';
 import { supplierAPI, productAPI, purchaseOrderAPI, purchaseReturnAPI, cashbookAPI, loadInitialCache, hasInitialCache } from '../../services/api';
 import Button from '../../components/ui/Button';
 import DateFilter from '../../components/ui/DateFilter';
@@ -180,7 +181,7 @@ export default function SuppliersPage() {
     if (!file) return;
 
     try {
-      const XLSX = await import('xlsx-js-style');
+      const XLSX = await loadXlsxStyle();
       const reader = new FileReader();
       reader.onload = (event) => {
         try {
@@ -308,7 +309,7 @@ export default function SuppliersPage() {
 
   const handleDownloadSample = async () => {
     try {
-      const XLSX = await import('xlsx-js-style');
+      const XLSX = await loadXlsxStyle();
       const wb = XLSX.utils.book_new();
       const headers = ['Mã NCC', 'Tên nhà cung cấp', 'Điện thoại', 'Email', 'Địa chỉ', 'Công nợ', 'Ghi chú'];
       const sampleData = [
@@ -570,13 +571,21 @@ export default function SuppliersPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
+    let exportCSV;
     try {
-      const { exportCSV } = await import('../../utils/exportCSV');
+      ({ exportCSV } = await loadExportCSV());
+    } catch (err) {
+      console.error('Lỗi tải thư viện xuất CSV:', err);
+      toast.error('Không thể tải thư viện xuất CSV, vui lòng tải lại trang (Ctrl+F5)');
+      return;
+    }
+    try {
       exportCSV('nha_cung_cap', ['Mã NCC', 'Tên nhà cung cấp', 'Điện thoại', 'Email', 'Địa chỉ', 'Nợ hiện tại', 'Tổng mua'],
         dataToExport.map(s => [s.code || `NCC${String(s.id).padStart(3, '0')}`, s.name, s.phone || '', s.email || '', s.address || '', s.debt || 0, s.total_spent || 0])
       );
     } catch (err) {
-      toast.error('Không thể tải thư viện xuất CSV');
+      console.error('Lỗi tạo file xuất nhà cung cấp:', err);
+      toast.error('Có lỗi xảy ra khi xuất file');
     }
   };
 
@@ -916,8 +925,8 @@ export default function SuppliersPage() {
     exportData.push(createRow());
 
     try {
-      const XLSX = await import('xlsx-js-style');
-      const { applyDebtExcelStyles } = await import('../../utils/exportCSV');
+      const XLSX = await loadXlsxStyle();
+      const { applyDebtExcelStyles } = await loadExportCSV();
       
       const ws = XLSX.utils.aoa_to_sheet(exportData);
       

@@ -3,6 +3,7 @@ import { reportAPI, categoryAPI, orderAPI, returnAPI, productAPI, purchaseOrderA
 import ReportTimeFilter, { formatDateVN, formatDateYMD } from '../../components/ui/ReportTimeFilter';
 import { formatLocalYMD, getRangeByCreatedLabel, getWorkingHoursYMD, formatWorkingHoursTime, inDateRange, buildCustomRange, parseFlexibleDate } from '../../utils/dateFilterUtils';
 import toast from 'react-hot-toast';
+import { loadXlsx } from '../../utils/dynamicImport';
 import { 
   FileSpreadsheet, RotateCcw, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   ArrowLeft, ArrowRight, Printer, ZoomIn, ZoomOut, Maximize2, Download,
@@ -554,7 +555,7 @@ export default function ProductsReportPage() {
   const handlePrint = () => window.print();
 
   const handleExportExcel = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const todayStr = new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     let reportTitle = "Báo cáo bán hàng theo hàng hóa";
     let headers = ["Mã hàng", "Tên hàng", "SL Bán", "Doanh thu", "SL Trả", "Giá trị trả", "Doanh thu thuần"];

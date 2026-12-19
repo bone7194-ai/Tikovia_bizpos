@@ -4,6 +4,7 @@ import { Trash2, Copy, Download, Pencil, Save, RotateCcw, Printer, MoreHorizonta
 import toast from 'react-hot-toast';
 import { orderAPI, cashbookAPI } from '../../services/api';
 import { copyToClipboard, printHTML } from '../../utils/exportUtils';
+import { loadExportCSV } from '../../utils/dynamicImport';
 import Button from '../../components/ui/Button';
 import { formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
 import AssignCustomerModal from '../../components/modals/AssignCustomerModal';
@@ -113,7 +114,7 @@ export default function OrderDetail({ order, onReload, onClose, colSpan = 11, as
 
   const handleExportSingleInvoice = async () => {
     try {
-      const { exportSingleInvoiceExcel } = await import('../../utils/exportCSV');
+      const { exportSingleInvoiceExcel } = await loadExportCSV();
       exportSingleInvoiceExcel(o);
     } catch (err) {
       console.error(err);

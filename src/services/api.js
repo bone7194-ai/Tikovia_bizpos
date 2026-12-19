@@ -270,7 +270,15 @@ export const hasInitialCache = (pattern) => {
   return false;
 };
 
-export const notifyDataChanged = (type = 'general') => {
+let lastLocalMutationAt = 0;
+
+export const getLastLocalMutationAt = () => lastLocalMutationAt;
+
+export const notifyDataChanged = (type = 'general', options = {}) => {
+  const source = options?.source || 'local';
+  if (source === 'local') {
+    lastLocalMutationAt = Date.now();
+  }
   if (typeof window !== 'undefined') {
     if (type === 'general') {
       clientMemoryCache.clear('');
@@ -295,17 +303,19 @@ export const notifyDataChanged = (type = 'general') => {
         ['purchase_orders', 'suppliers', 'cashbook', 'products'].forEach(p => clientMemoryCache.deletePattern(p));
       } else if (type === 'order') {
         ['customers', 'cashbook', 'products'].forEach(p => clientMemoryCache.deletePattern(p));
-        window.__tikovia_orders_cache = null;
-        window.__tikovia_customers_cache = null;
-        try {
-          ['tikovia_orders_cache', 'tikovia_customers_cache'].forEach(k => {
-            sessionStorage.removeItem(k);
-            localStorage.removeItem(k);
-          });
-        } catch {}
+        if (source === 'local') {
+          window.__tikovia_orders_cache = null;
+          window.__tikovia_customers_cache = null;
+          try {
+            ['tikovia_orders_cache', 'tikovia_customers_cache'].forEach(k => {
+              sessionStorage.removeItem(k);
+              localStorage.removeItem(k);
+            });
+          } catch {}
+        }
       }
     }
-    window.dispatchEvent(new CustomEvent('app:data-changed', { detail: { type } }));
+    window.dispatchEvent(new CustomEvent('app:data-changed', { detail: { type, source } }));
   }
 };
 

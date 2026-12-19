@@ -4,6 +4,7 @@ import { ArrowLeft, Search, Trash2, Printer, Eye, AlertCircle, Edit2, Plus, X, S
 import toast from 'react-hot-toast';
 // Dynamic imports will be used for XLSX to speed up route loading
 import Button from '../../components/ui/Button';
+import { loadXlsx } from '../../utils/dynamicImport';
 import NumericInput from '../../components/ui/NumericInput';
 import { purchaseOrderAPI, purchaseReturnAPI, supplierAPI, productAPI, employeeAPI } from '../../services/api';
 import ProductModal from '../Products/ProductModal';
@@ -273,7 +274,7 @@ export default function CreatePurchaseReturnPage() {
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
-        const XLSX = await import('xlsx');
+        const XLSX = await loadXlsx();
         const data = new Uint8Array(event.target.result);
         const wb = XLSX.read(data, { type: 'array' });
         const ws = wb.Sheets[wb.SheetNames[0]];
@@ -384,7 +385,7 @@ export default function CreatePurchaseReturnPage() {
   };
 
   const handleDownloadSample = async () => {
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
     const sampleData = [
       { 'Mã hàng': 'SP001', 'Số lượng': 5, 'Đơn giá': 150000, 'Ghi chú': 'Hàng lỗi kỹ thuật' },
       { 'Mã hàng': 'SP002', 'Số lượng': 10, 'Đơn giá': 85000, 'Ghi chú': 'Hàng cận date' },

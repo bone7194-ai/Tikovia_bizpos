@@ -20,6 +20,8 @@ import SalesReturnDetailModal from '../../components/modals/SalesReturnDetailMod
 import PaymentDetailModal from '../../components/modals/PaymentDetailModal';
 import Pagination from '../../components/common/Pagination';
 import { getRangeByCreatedLabel, inDateRange, buildCustomRange, formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
+import { loadExportCSV, loadXlsxStyle } from '../../utils/dynamicImport';
+import { normalizeVi } from '../../utils/vietnamese';
 import NumericInput from '../../components/ui/NumericInput';
 
 const fmt = (n) => new Intl.NumberFormat('vi-VN').format(Number(n || 0));
@@ -228,7 +230,7 @@ export default function CustomersPage() {
     if (!file) return;
 
     try {
-      const XLSX = await import('xlsx-js-style');
+      const XLSX = await loadXlsxStyle();
       const reader = new FileReader();
       reader.onload = (event) => {
         try {
@@ -346,7 +348,7 @@ export default function CustomersPage() {
 
   const handleDownloadSample = async () => {
     try {
-      const XLSX = await import('xlsx-js-style');
+      const XLSX = await loadXlsxStyle();
       const wb = XLSX.utils.book_new();
       const headers = ['Mã KH', 'Tên khách hàng', 'Điện thoại', 'Email', 'Địa chỉ', 'Giới tính', 'Công nợ', 'Ghi chú'];
       const sampleData = [
@@ -387,29 +389,33 @@ export default function CustomersPage() {
 
   const columnMenuRef = useRef(null);
   const searchPanelRef = useRef(null);
+  const isReloadingRef = useRef(false);
+  const pendingReloadRef = useRef(null);
+  const customersCountRef = useRef(customers.length);
+  const hasMoreThanLimitRef = useRef(false);
+
+  useEffect(() => {
+    customersCountRef.current = customers.length;
+  }, [customers.length]);
 
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [debouncedEmail, setDebouncedEmail] = useState('');
-  const [debouncedAddress, setDebouncedAddress] = useState('');
-  const [debouncedNote, setDebouncedNote] = useState('');
   const [debouncedOrderCode, setDebouncedOrderCode] = useState('');
+  const debouncedSearchRef = useRef('');
 
   useEffect(() => {
     const handler = setTimeout(() => {
+      debouncedSearchRef.current = search;
       setDebouncedSearch(search);
-    }, 400);
+    }, 350);
     return () => clearTimeout(handler);
   }, [search]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
-      setDebouncedEmail(searchEmail);
-      setDebouncedAddress(searchAddress);
-      setDebouncedNote(searchNote);
       setDebouncedOrderCode(searchOrderCode);
-    }, 600);
+    }, 500);
     return () => clearTimeout(handler);
-  }, [searchEmail, searchAddress, searchNote, searchOrderCode]);
+  }, [searchOrderCode]);
 
   const getSelectedTxRange = useCallback(() => {
     if (!filterLastTransactionDate) return null;
@@ -452,21 +458,30 @@ export default function CustomersPage() {
   }, [filterDate]);
 
   const reload = useCallback(async (showSpinner = false, forceRefresh = false) => {
+    if (isReloadingRef.current) {
+      pendingReloadRef.current = {
+        showSpinner: Boolean(pendingReloadRef.current?.showSpinner || showSpinner),
+        forceRefresh: Boolean(pendingReloadRef.current?.forceRefresh || forceRefresh),
+      };
+      return;
+    }
+
+    isReloadingRef.current = true;
     const txRange = getSelectedTxRange();
     const createdRange = getSelectedCreatedRange();
     const hasDateFilter = Boolean(txRange || createdRange);
+    const hasOrderCodeFilter = Boolean(debouncedOrderCode.trim());
+    const activeServerSearch = debouncedSearchRef.current.trim();
+    const useServerSearch = hasMoreThanLimitRef.current && Boolean(activeServerSearch);
 
-    if (showSpinner || (!window.__tikovia_customers_cache && customers.length === 0) || hasDateFilter) {
+    if (showSpinner || (!window.__tikovia_customers_cache && customersCountRef.current === 0) || hasDateFilter || hasOrderCodeFilter) {
       setIsLoading(true);
     }
 
     try {
       const params = { limit: 10000 };
-      if (debouncedSearch.trim()) params.search = debouncedSearch.trim();
-      if (debouncedEmail.trim()) params.email = debouncedEmail.trim();
-      if (debouncedAddress.trim()) params.address = debouncedAddress.trim();
-      if (debouncedNote.trim()) params.note = debouncedNote.trim();
-      if (debouncedOrderCode.trim()) params.orderCode = debouncedOrderCode.trim();
+      if (useServerSearch) params.search = activeServerSearch;
+      if (hasOrderCodeFilter) params.orderCode = debouncedOrderCode.trim();
 
       if (txRange) {
         if (txRange.startDate) params.startDate = txRange.startDate;
@@ -480,8 +495,14 @@ export default function CustomersPage() {
 
       const res = await customerAPI.getAll(params);
       const rawList = Array.isArray(res) ? res : (res?.data || []);
-      
-      if (!hasDateFilter && rawList.length > 0) {
+      const isUnfilteredFull = !hasDateFilter && !hasOrderCodeFilter && !useServerSearch;
+
+      if (isUnfilteredFull && typeof res?.total === 'number') {
+        hasMoreThanLimitRef.current = res.total > rawList.length;
+      }
+
+      // Only cache the unfiltered full customer list so search/filter queries never corrupt the global cache
+      if (isUnfilteredFull && rawList.length > 0) {
         window.__tikovia_customers_cache = rawList;
         try {
           localStorage.setItem('tikovia_customers_cache', JSON.stringify(rawList));
@@ -493,8 +514,21 @@ export default function CustomersPage() {
       console.warn('Silent customers reload error:', err);
     } finally {
       setIsLoading(false);
+      isReloadingRef.current = false;
+      const queued = pendingReloadRef.current;
+      if (queued) {
+        pendingReloadRef.current = null;
+        reload(queued.showSpinner, queued.forceRefresh);
+      }
     }
-  }, [debouncedSearch, debouncedEmail, debouncedAddress, debouncedNote, debouncedOrderCode, getSelectedTxRange, getSelectedCreatedRange]);
+  }, [debouncedOrderCode, getSelectedTxRange, getSelectedCreatedRange]);
+
+  // Only query backend on search typing in the rare case a store has >10,000 customers
+  useEffect(() => {
+    if (hasMoreThanLimitRef.current) {
+      reload(false, false);
+    }
+  }, [debouncedSearch, reload]);
 
   const fetchCustomerTxHistory = useCallback(async () => {
     if (!expandedId) return;
@@ -515,7 +549,9 @@ export default function CustomersPage() {
     }
   }, [expandedId]);
 
+  const fetchCustomerTxHistoryRef = useRef(fetchCustomerTxHistory);
   useEffect(() => {
+    fetchCustomerTxHistoryRef.current = fetchCustomerTxHistory;
     fetchCustomerTxHistory();
   }, [fetchCustomerTxHistory]);
 
@@ -523,14 +559,21 @@ export default function CustomersPage() {
     reload();
     const handleDataChanged = (e) => {
       const type = e.detail?.type;
+      const source = e.detail?.source;
       const targetCustId = e.detail?.customerId;
 
-      // Clear memory & storage caches instantly
-      window.__tikovia_customers_cache = null;
-      try {
-        localStorage.removeItem('tikovia_customers_cache');
-        sessionStorage.removeItem('tikovia_customers_cache');
-      } catch (err) {}
+      if (type && !['customer', 'customer-deleted', 'order', 'return', 'cashbook', 'general'].includes(type)) {
+        return;
+      }
+
+      // Only wipe local cache on local mutations; for socket refreshes keep current list visible until fresh response replaces it
+      if (source !== 'socket') {
+        window.__tikovia_customers_cache = null;
+        try {
+          localStorage.removeItem('tikovia_customers_cache');
+          sessionStorage.removeItem('tikovia_customers_cache');
+        } catch (err) {}
+      }
 
       // 0ms Optimistic State Update for real-time responsiveness
       if (targetCustId) {
@@ -551,11 +594,11 @@ export default function CustomersPage() {
       }
 
       reload(false, true);
-      fetchCustomerTxHistory();
+      fetchCustomerTxHistoryRef.current?.();
     };
     window.addEventListener('app:data-changed', handleDataChanged);
     return () => window.removeEventListener('app:data-changed', handleDataChanged);
-  }, [reload, fetchCustomerTxHistory]);
+  }, [reload]);
 
   const scrollRowIntoView = useCallback((id) => {
     setTimeout(() => {
@@ -608,23 +651,31 @@ export default function CustomersPage() {
   }, []);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const qEmail = searchEmail.trim().toLowerCase();
-    const qAddress = searchAddress.trim().toLowerCase();
-    const qNote = searchNote.trim().toLowerCase();
+    const q = normalizeVi(search);
+    const qEmail = normalizeVi(searchEmail);
+    const qAddress = normalizeVi(searchAddress);
+    const qNote = normalizeVi(searchNote);
     const qOrderCode = searchOrderCode.trim().toLowerCase();
 
     return customers.filter((c) => {
-      // 1. Basic search (Theo mã, tên, sđt)
-      if (q && !(c.name || '').toLowerCase().includes(q) && !(c.code || '').toLowerCase().includes(q) && !(c.phone || '').toLowerCase().includes(q)) return false;
+      // 1. Basic search (Theo mã, tên, sđt, địa chỉ, ghi chú — bỏ dấu tiếng Việt tức thì 0ms)
+      if (
+        q &&
+        !normalizeVi(c.name).includes(q) &&
+        !normalizeVi(c.code).includes(q) &&
+        !normalizeVi(c.phone).includes(q) &&
+        !normalizeVi(c.address).includes(q) &&
+        !normalizeVi(c.note).includes(q)
+      ) {
+        return false;
+      }
 
       // 2. Advanced search filters
-      if (qEmail && !(c.email || '').toLowerCase().includes(qEmail)) return false;
-      if (qAddress && !(c.address || '').toLowerCase().includes(qAddress)) return false;
-      if (qNote && !(c.note || '').toLowerCase().includes(qNote)) return false;
-      if (qOrderCode) {
-        const orders = c.orders || [];
-        const hasOrder = orders.some(o => (o.code || '').toLowerCase().includes(qOrderCode));
+      if (qEmail && !normalizeVi(c.email).includes(qEmail)) return false;
+      if (qAddress && !normalizeVi(c.address).includes(qAddress)) return false;
+      if (qNote && !normalizeVi(c.note).includes(qNote)) return false;
+      if (qOrderCode && Array.isArray(c.orders)) {
+        const hasOrder = c.orders.some(o => (o.code || '').toLowerCase().includes(qOrderCode));
         if (!hasOrder) return false;
       }
 
@@ -800,12 +851,19 @@ export default function CustomersPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
+    let exportCustomers;
     try {
-      const { exportCustomers } = await import('../../utils/exportCSV');
+      ({ exportCustomers } = await loadExportCSV());
+    } catch (err) {
+      console.error('Lỗi tải thư viện xuất khách hàng:', err);
+      toast.error('Không thể tải thư viện xuất file, vui lòng tải lại trang (Ctrl+F5)');
+      return;
+    }
+    try {
       exportCustomers(dataToExport);
     } catch (err) {
-      console.error(err);
-      toast.error('Không thể tải thư viện xuất file');
+      console.error('Lỗi tạo file xuất khách hàng:', err);
+      toast.error('Có lỗi xảy ra khi xuất file');
     }
   };
 
@@ -2680,8 +2738,8 @@ export default function CustomersPage() {
           exportData.push(createRow());
 
           try {
-            const XLSX = await import('xlsx-js-style');
-            const { applyDebtExcelStyles } = await import('../../utils/exportCSV');
+            const XLSX = await loadXlsxStyle();
+            const { applyDebtExcelStyles } = await loadExportCSV();
             const ws = XLSX.utils.aoa_to_sheet(exportData);
             
             const autoCols = [];

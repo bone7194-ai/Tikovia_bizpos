@@ -10,6 +10,7 @@ import {
 // Dynamic imports will be used for exportCSV to speed up route loading
 import Pagination from '../../components/common/Pagination';
 import { inDateRange, getRangeByCreatedLabel, buildCustomRange, formatWorkingHoursDateTime } from '../../utils/dateFilterUtils';
+import { loadExportCSV } from '../../utils/dynamicImport';
 
 const fmt = (n) => new Intl.NumberFormat('vi-VN').format(Number(n || 0));
 
@@ -528,19 +529,24 @@ export default function PurchaseReturnsPage() {
       toast.error('Không có dữ liệu để xuất');
       return;
     }
-    const { exportCSV } = await import('../../utils/exportCSV');
-    exportCSV('DanhSachTraHangNhap', ['Mã trả hàng nhập', 'Thời gian', 'Nhà cung cấp', 'Tổng tiền hàng', 'Giảm giá', 'NCC cần trả', 'NCC đã trả', 'Trạng thái'],
-      dataToExport.map(o => [
-        o.code,
-        o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '',
-        o.supplier_name,
-        o.total,
-        o.discount,
-        o.supplier_must_pay,
-        o.paid,
-        STATUS_LABEL[o.status] || o.status,
-      ])
-    );
+    try {
+      const { exportCSV } = await loadExportCSV();
+      exportCSV('DanhSachTraHangNhap', ['Mã trả hàng nhập', 'Thời gian', 'Nhà cung cấp', 'Tổng tiền hàng', 'Giảm giá', 'NCC cần trả', 'NCC đã trả', 'Trạng thái'],
+        dataToExport.map(o => [
+          o.code,
+          o.created_at ? new Date(o.created_at).toLocaleString('vi-VN') : '',
+          o.supplier_name,
+          o.total,
+          o.discount,
+          o.supplier_must_pay,
+          o.paid,
+          STATUS_LABEL[o.status] || o.status,
+        ])
+      );
+    } catch (err) {
+      console.error('Lỗi xuất file trả hàng nhập:', err);
+      toast.error('Có lỗi xảy ra khi xuất file, vui lòng thử lại');
+    }
   };
 
   const toggleSelectAll = () => {

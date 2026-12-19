@@ -8,6 +8,7 @@ import CategoryFilter from '../../components/ui/CategoryFilter';
 import toast from 'react-hot-toast';
 // Dynamic imports will be used for XLSX to speed up route loading
 import Pagination from '../../components/common/Pagination';
+import { loadXlsx } from '../../utils/dynamicImport';
 import {
   Search, Plus, Download, Upload, ChevronDown, ChevronUp, Info, HelpCircle, Columns3, Settings, Filter, X, SlidersHorizontal
 } from 'lucide-react';
@@ -266,7 +267,7 @@ export default function PriceBooksPage() {
         const file = input.files?.[0];
         if (!file) return;
 
-        const XLSX = await import('xlsx');
+        const XLSX = await loadXlsx();
         const buf = await file.arrayBuffer();
         const wb = XLSX.read(buf, { type: 'array' });
         const ws = wb.Sheets[wb.SheetNames[0]];
@@ -334,7 +335,7 @@ export default function PriceBooksPage() {
 
   const handleExport = async () => {
     try {
-      const XLSX = await import('xlsx');
+      const XLSX = await loadXlsx();
       const rows = filteredProducts.map((p) => {
         const row = {};
         shownColumns.forEach((c) => {

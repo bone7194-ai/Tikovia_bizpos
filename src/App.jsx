@@ -12,9 +12,13 @@ import { authAPI } from './services/api';
 const lazyRetry = (componentImport) => {
   return lazy(() =>
     componentImport().catch((error) => {
+      const msg = String(error?.message || error || '');
       const isChunkLoadFailed =
-        error.name === 'ChunkLoadError' ||
-        /Failed to fetch dynamically imported module/i.test(error.message);
+        error?.name === 'ChunkLoadError' ||
+        /Failed to fetch dynamically imported module/i.test(msg) ||
+        /Importing a module script failed/i.test(msg) ||
+        /error loading dynamically imported module/i.test(msg) ||
+        /Unable to preload CSS/i.test(msg);
 
       if (isChunkLoadFailed) {
         const hasReloaded = sessionStorage.getItem('chunk-load-reloaded');
